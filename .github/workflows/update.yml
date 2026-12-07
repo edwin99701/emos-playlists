@@ -1,6 +1,9 @@
 name: Update emos Playlists
 
 on:
+  push:
+    branches:
+      - main
   schedule:
     - cron: '30 23 * * *' # 北京时间 07:30
     - cron: '30 8 * * *'  # 北京时间 16:30
