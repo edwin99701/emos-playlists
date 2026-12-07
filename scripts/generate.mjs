@@ -25,7 +25,7 @@ const OUTPUT_DIR = process.env.OUTPUT_DIR
   : path.join(PROJECT_ROOT, 'dist');
 
 const CACHE_KEY_PREFIX = 'emos_cat_v1';
-const PLAYLIST_COVER = 'https://image.tmdb.org/t/p/w500/q6y0Go1tsGEsmtFryDOJo3dEmqu.jpg';
+const PLAYLIST_COVER = 'https://edwin99701.github.io/emos-playlists/cover.jpg';
 
 const MIXED_NAME = '电影混合片单（近几年新片 + 高分电影）';
 const RECENT_MIN_YEAR = 2023;
@@ -382,6 +382,139 @@ function buildPlaylist(name, entries, updatedAt, tmdbType = 'movie') {
   };
 }
 
+async function createCover(entries, apiKey) {
+  const sharp = (await import('sharp')).default;
+  const sampleCount = 8;
+  const selected = [];
+  const seen = new Set();
+
+  for (let i = 0; i < sampleCount && entries.length > 0; i += 1) {
+    const index = sampleCount === 1
+      ? 0
+      : Math.round((i * (entries.length - 1)) / (sampleCount - 1));
+    const entry = entries[index];
+    if (entry && !seen.has(entry.tmdb_id)) {
+      seen.add(entry.tmdb_id);
+      selected.push(entry);
+    }
+  }
+
+  const posterResults = await Promise.all(selected.map(async (entry) => {
+    try {
+      const request = tmdbRequest(apiKey, '/movie/' + entry.tmdb_id, { language: 'zh-CN' });
+      const details = await readJson(
+        await fetchWithRetry(request.url, { headers: request.headers }, { label: '获取海报信息：' + entry.title }),
+        'TMDB 海报信息',
+      );
+      if (!details.poster_path) return null;
+
+      const imageUrl = 'https://image.tmdb.org/t/p/w500' + details.poster_path;
+      const response = await fetchWithRetry(imageUrl, {}, { label: '下载电影海报：' + entry.title });
+      if (!response.ok) return null;
+
+      return {
+        title: entry.title,
+        buffer: Buffer.from(await response.arrayBuffer()),
+      };
+    } catch (error) {
+      console.warn('  ! 海报获取失败：' + entry.title + '：' + error.message);
+      return null;
+    }
+  }));
+
+  const posters = posterResults.filter(Boolean);
+  if (posters.length < 4) {
+    throw new Error('真实电影海报不足 4 张，停止部署以避免生成空白封面');
+  }
+
+  const width = 1729;
+  const height = 910;
+  const backgroundSvg = Buffer.from(
+    '<svg width="1729" height="910" xmlns="http://www.w3.org/2000/svg">' +
+    '<defs>' +
+    '<linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">' +
+    '<stop offset="0" stop-color="#b99a6a"/><stop offset=".55" stop-color="#d1b887"/><stop offset="1" stop-color="#8f7048"/>' +
+    '</linearGradient>' +
+    '<radialGradient id="light" cx=".18" cy=".48" r=".72">' +
+    '<stop offset="0" stop-color="#f2dfb8" stop-opacity=".62"/><stop offset="1" stop-color="#f2dfb8" stop-opacity="0"/>' +
+    '</radialGradient>' +
+    '</defs>' +
+    '<rect width="1729" height="910" fill="url(#bg)"/>' +
+    '<rect width="1729" height="910" fill="url(#light)"/>' +
+    '<path d="M610 0 L920 0 L650 910 L340 910 Z" fill="#fff" opacity=".035"/>' +
+    '<path d="M0 760 Q380 650 760 910 L0 910 Z" fill="#6c5031" opacity=".08"/>' +
+    '<text x="82" y="390" fill="#fffaf0" font-family="Noto Sans CJK SC, sans-serif" font-size="112" font-weight="700" letter-spacing="2">电影精选</text>' +
+    '<rect x="86" y="448" width="9" height="43" rx="2" fill="#9be36f"/>' +
+    '<text x="126" y="486" fill="#f7f0df" font-family="Arial, sans-serif" font-size="42" font-weight="300" letter-spacing="19">MOVIE</text>' +
+    '<text x="87" y="552" fill="#fff7e6" opacity=".72" font-family="Arial, sans-serif" font-size="18" letter-spacing="4">NEW RELEASES  ·  TOP RATED  ·  WORLD CINEMA</text>' +
+    '</svg>',
+  );
+
+  const canvas = sharp({ create: { width, height, channels: 4, background: '#b99a6a' } });
+  const composites = [{ input: backgroundSvg, left: 0, top: 0 }];
+
+  const positions = [
+    { x: 670, y: 210, w: 245, h: 368, angle: 9 },
+    { x: 875, y: -35, w: 225, h: 338, angle: -8 },
+    { x: 1095, y: 180, w: 235, h: 353, angle: 8 },
+    { x: 1360, y: -45, w: 220, h: 330, angle: 12 },
+    { x: 865, y: 585, w: 215, h: 323, angle: -8 },
+    { x: 1110, y: 585, w: 225, h: 338, angle: 7 },
+    { x: 1435, y: 500, w: 220, h: 330, angle: -9 },
+    { x: 1540, y: 140, w: 205, h: 308, angle: 8 },
+  ];
+
+  for (let i = 0; i < posters.length; i += 1) {
+    const pos = positions[i];
+    const poster = await sharp(posters[i].buffer)
+      .resize(pos.w - 12, pos.h - 12, { fit: 'cover', position: 'attention' })
+      .png()
+      .toBuffer();
+
+    const frameSvg = Buffer.from(
+      '<svg width="' + pos.w + '" height="' + pos.h + '" xmlns="http://www.w3.org/2000/svg">' +
+      '<rect x="1" y="1" width="' + (pos.w - 2) + '" height="' + (pos.h - 2) + '" rx="17" fill="#fffaf0"/>' +
+      '</svg>',
+    );
+    const posterLayer = await sharp({
+      create: { width: pos.w, height: pos.h, channels: 4, background: '#fffaf0' },
+    }).composite([
+      { input: frameSvg, left: 0, top: 0 },
+      { input: poster, left: 6, top: 6 },
+    ]).png().toBuffer();
+
+    const shadowSvg = Buffer.from(
+      '<svg width="' + pos.w + '" height="' + pos.h + '" xmlns="http://www.w3.org/2000/svg">' +
+      '<rect x="8" y="8" width="' + (pos.w - 16) + '" height="' + (pos.h - 16) + '" rx="18" fill="#382817"/>' +
+      '</svg>',
+    );
+    const shadow = await sharp(shadowSvg).blur(18).png().toBuffer();
+    const shadowRotated = await sharp(shadow)
+      .rotate(pos.angle, { background: { r: 0, g: 0, b: 0, alpha: 0 } })
+      .png().toBuffer();
+    const posterRotated = await sharp(posterLayer)
+      .rotate(pos.angle, { background: { r: 0, g: 0, b: 0, alpha: 0 } })
+      .png().toBuffer();
+
+    const shadowMeta = await sharp(shadowRotated).metadata();
+    const posterMeta = await sharp(posterRotated).metadata();
+    composites.push({
+      input: shadowRotated,
+      left: Math.round(pos.x + (pos.w - shadowMeta.width) / 2 + 7),
+      top: Math.round(pos.y + (pos.h - shadowMeta.height) / 2 + 9),
+    });
+    composites.push({
+      input: posterRotated,
+      left: Math.round(pos.x + (pos.w - posterMeta.width) / 2),
+      top: Math.round(pos.y + (pos.h - posterMeta.height) / 2),
+    });
+  }
+
+  const outputPath = path.join(OUTPUT_DIR, 'cover.jpg');
+  await canvas.composite(composites).jpeg({ quality: 90, mozjpeg: true }).toFile(outputPath);
+  console.log('  ✓ cover.jpg（使用 ' + posters.length + ' 张真实 TMDB 电影海报）→ ' + outputPath);
+}
+
 async function writePlaylist(fileName, playlist) {
   const filePath = path.join(OUTPUT_DIR, fileName);
   await writeFile(filePath, `${JSON.stringify(playlist, null, 2)}\n`, 'utf8');
@@ -500,6 +633,7 @@ async function main() {
   // 将近几年已上映新片与全球/华语高分电影合并，按 1:1 交替混排并按 TMDB ID 去重。
   const mixed = interleaveUnique(recent, top, 1, 1, MIXED_LIMIT);
   console.log(`  · 合并新片 ${recent.length} 部 + 高分电影 ${top.length} 部，去重混排后输出 ${mixed.length} 部`);
+  await createCover(mixed, config.tmdbApiKey);
   await writePlaylist('recent.json', buildPlaylist(MIXED_NAME, mixed, updatedAt, 'movie'));
 
   console.log('');
