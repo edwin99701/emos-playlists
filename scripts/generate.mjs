@@ -3,14 +3,12 @@
  * emos 动态片单自动生成
  *
  * 数据来源：
- *   1. Cloudflare D1（emos_catalog 表，缓存键前缀 emos_cat_v1）—— 本地电影库
- *   2. TMDB /3/movie/top_rated —— 高分电影排名
+ *   1. Cloudflare D1（emos_catalog 表，缓存键前缀 emos_cat_v1）—— 本地媒体库
+ *   2. TMDB —— 全局高分榜 + 华语高分/热门新片
  *
  * 产物（emos 动态片单 JSON）：
- *   dist/recent.json —— 近几年新片（year >= 2023，年份倒序，最多 1500 部）
- *   dist/top.json    —— 高分电影（TMDB 前 50 页 ∩ 本地库，保持原排名）
- *
- * 依赖：Node.js 20+（原生 fetch），无需安装任何 npm 包。
+ *   dist/recent.json —— 近几年新片（华语与海外混排）
+ *   dist/top.json    —— 高分电影（全球高分与华语高分混排）
  */
 
 import { mkdir, writeFile } from 'node:fs/promises';
@@ -19,7 +17,7 @@ import { fileURLToPath } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 // ---------------------------------------------------------------------------
-// 常量
+// 常量配置（在 emos 成功保存地址后，可把 200 改大到 2000 或 3000）
 // ---------------------------------------------------------------------------
 
 const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -28,13 +26,17 @@ const OUTPUT_DIR = process.env.OUTPUT_DIR
   : path.join(PROJECT_ROOT, 'dist');
 
 const CACHE_KEY_PREFIX = 'emos_cat_v1';
+const PLAYLIST_COVER = 'https://github.com/edwin99701.png';
 
 const RECENT_NAME = '近几年新片';
 const RECENT_MIN_YEAR = 2023;
-const RECENT_LIMIT = 1500;
+const RECENT_LIMIT = 200; // 先用 200 确保 emos 保存不超时，存住地址后可改大
 
 const TOP_NAME = '高分电影';
-const TOP_PAGES = 50;
+const TOP_LIMIT = 200;    // 同上
+const TOP_GLOBAL_PAGES = 25;
+const TOP_ZH_PAGES = 15;
+const RECENT_ZH_PAGES = 15;
 
 const SORT_MIN = 1;
 const SORT_MAX = 100;
@@ -43,22 +45,16 @@ const TMDB_BASE = 'https://api.themoviedb.org/3';
 const REQUEST_TIMEOUT_MS = 30_000;
 const MAX_ATTEMPTS = 4;
 
-/** 需要重试的 HTTP 状态码 */
 const RETRYABLE_STATUS = new Set([408, 425, 429, 500, 502, 503, 504]);
 
 // ---------------------------------------------------------------------------
 // 通用工具
 // ---------------------------------------------------------------------------
 
-/** 指数退避（毫秒） */
 function backoffMs(attempt) {
   return Math.min(1_000 * 2 ** (attempt - 1), 15_000) + Math.floor(Math.random() * 250);
 }
 
-/**
- * 带超时与重试的 fetch。网络错误、429 与 5xx 会按退避重试。
- * @returns {Promise<Response>}
- */
 async function fetchWithRetry(url, init = {}, { label = url, attempts = MAX_ATTEMPTS } = {}) {
   let lastError;
 
@@ -91,14 +87,7 @@ async function fetchWithRetry(url, init = {}, { label = url, attempts = MAX_ATTE
     }
   }
 
-  throw lastError ?? new Error(`${label} 请求失败`);
-}
-
-/** 读取 JSON 响应体，失败时抛出带状态码与响应片段的错误 */
-async function readJson(response, label) {
-  const text = await response.text();
-  if (!response.ok) {
-    throw new Error(`${label} 返回 HTTP ${response.status}：${text.slice(0, 300)}`);
+  throw lastError ?? new Error(`${label} 请求失败`); }  async function readJson(response, label) { const text = await response.text(); if (!response.ok) { throw new Error(`${label} 返回 HTTP ${response.status}：${text.slice(0, 300)}`);
   }
   try {
     return JSON.parse(text);
@@ -107,45 +96,60 @@ async function readJson(response, label) {
   }
 }
 
+/**
+ * 按比例交替混排两个列表并去重（例如 ratioA=2, ratioB=1 表示每 2 条 A 穿插 1 条 B）
+ */
+function interleaveUnique(listA, listB, ratioA, ratioB, limit) {
+  const result = [];
+  const seen = new Set();
+  let i = 0;
+  let j = 0;
+
+  const pushNext = (list, getIdx, setIdx, count) => {
+    let added = 0;
+    while (added < count && getIdx() < list.length && result.length < limit) {
+      const item = list[getIdx()];
+      setIdx(getIdx() + 1);
+      if (seen.has(item.tmdb_id)) continue;
+      seen.add(item.tmdb_id);
+      result.push(item);
+      added += 1;
+    }
+  };
+
+  while (result.length < limit && (i < listA.length || j < listB.length)) {
+    pushNext(listA, () => i, (v) => { i = v; }, ratioA);
+    pushNext(listB, () => j, (v) => { j = v; }, ratioB);
+  }
+
+  return result;
+}
+
 // ---------------------------------------------------------------------------
 // Cloudflare D1
 // ---------------------------------------------------------------------------
 
-/** 执行一条 D1 SQL，返回结果行数组 */
 async function d1Query(config, sql, params = []) {
   const url =
-    `https://api.cloudflare.com/client/v4/accounts/${config.accountId}` +
-    `/d1/database/${config.databaseId}/query`;
+    `https://api.cloudflare.com/client/v4/accounts/${config.accountId}` + `/d1/database/${config.databaseId}/query`;
 
   const response = await fetchWithRetry(
     url,
     {
       method: 'POST',
       headers: {
-        Authorization: `Bearer ${config.apiToken}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({ sql, params }),
-    },
-    { label: `D1 查询（${sql.slice(0, 60)}…）` },
+        Authorization: `Bearer ${config.apiToken}`, 'Content-Type': 'application/json', }, body: JSON.stringify({ sql, params }), }, { label: `D1 查询（${sql.slice(0, 60)}…）` },
   );
 
   const payload = await readJson(response, 'D1 查询');
   if (!payload?.success) {
     const detail = payload?.errors?.map((e) => e.message).join('; ') || '未知错误';
-    throw new Error(`D1 查询失败：${detail}`);
-  }
-
-  const first = Array.isArray(payload.result) ? payload.result[0] : undefined;
-  if (!first) throw new Error('D1 查询没有返回结果集');
-  if (first.success === false) {
-    throw new Error(`D1 查询失败：${first.error ?? '未知错误'}`);
+    throw new Error(`D1 查询失败：${detail}`); }  const first = Array.isArray(payload.result) ? payload.result[0] : undefined; if (!first) throw new Error('D1 查询没有返回结果集'); if (first.success === false) { throw new Error(`D1 查询失败：${first.error ?? '未知错误'}`);
   }
 
   return Array.isArray(first.results) ? first.results : [];
 }
 
-/** 列出所有片单缓存分块的 key */
 async function listChunkKeys(config) {
   const rows = await d1Query(
     config,
@@ -157,7 +161,6 @@ async function listChunkKeys(config) {
     .filter((key) => typeof key === 'string' && key.length > 0);
 }
 
-/** 读取单个分块的原始 data 字段 */
 async function fetchChunkData(config, cacheKey) {
   const rows = await d1Query(
     config,
@@ -172,10 +175,6 @@ async function fetchChunkData(config, cacheKey) {
 // 解析与筛选
 // ---------------------------------------------------------------------------
 
-/**
- * 把 data 字段解析成数组。
- * 兼容三种情况：JSON 数组、JSON 字符串、包了一层 Items/results 的对象。
- */
 function parseChunkData(raw) {
   if (raw === null || raw === undefined) return [];
 
@@ -202,7 +201,6 @@ function parseChunkData(raw) {
   return [];
 }
 
-/** 从 ProviderIds 中提取合法的 TMDB ID（纯数字且非 0），否则返回 null */
 function extractTmdbId(providerIds) {
   if (!providerIds || typeof providerIds !== 'object') return null;
 
@@ -218,7 +216,6 @@ function extractTmdbId(providerIds) {
   return id;
 }
 
-/** 解析年份，失败返回 NaN */
 function extractYear(item) {
   const raw = item?.ProductionYear;
   if (raw === null || raw === undefined) return Number.NaN;
@@ -226,69 +223,14 @@ function extractYear(item) {
   return Number.isFinite(year) && year > 0 ? year : Number.NaN;
 }
 
-/**
- * 遍历所有分块，筛出电影并按 TMDB ID 去重。
- * @returns {Promise<{ movies: Map<number, {tmdb_id:number,title:string,year:number}>, chunks:number }>}
- */
 async function collectMovies(config) {
   const keys = await listChunkKeys(config);
   if (keys.length === 0) {
-    throw new Error(`未在 emos_catalog 中找到前缀为 ${CACHE_KEY_PREFIX} 的分块`);
-  }
-
-  const movies = new Map();
-  let scannedEntries = 0;
-
-  for (let index = 0; index < keys.length; index += 1) {
-    const cacheKey = keys[index];
-    const raw = await fetchChunkData(config, cacheKey);
-    const items = parseChunkData(raw);
-    scannedEntries += items.length;
-
-    for (const item of items) {
-      if (item?.Type !== 'Movie') continue;
-
-      const tmdbId = extractTmdbId(item.ProviderIds);
-      if (tmdbId === null) continue;
-
-      const title = typeof item.Name === 'string' ? item.Name.trim() : '';
-      const year = extractYear(item);
-      const existing = movies.get(tmdbId);
-
-      if (existing) {
-        // 去重时保留先出现的记录，只用来补齐空字段
-        if (!existing.title && title) existing.title = title;
-        if (Number.isNaN(existing.year) && !Number.isNaN(year)) existing.year = year;
-        continue;
-      }
-
-      movies.set(tmdbId, { tmdb_id: tmdbId, title, year });
-    }
-
-    if ((index + 1) % 20 === 0 || index === keys.length - 1) {
-      console.log(`  · 已读取 ${index + 1}/${keys.length} 个分块，累计去重电影 ${movies.size} 部`);
+    throw new Error(`未在 emos_catalog 中找到前缀为 ${CACHE_KEY_PREFIX} 的分块`); }  const movies = new Map(); let scannedEntries = 0;  for (let index = 0; index < keys.length; index += 1) { const cacheKey = keys[index]; const raw = await fetchChunkData(config, cacheKey); const items = parseChunkData(raw); scannedEntries += items.length;  for (const item of items) { if (item?.Type !== 'Movie') continue;  const tmdbId = extractTmdbId(item.ProviderIds); if (tmdbId === null) continue;  const title = typeof item.Name === 'string' ? item.Name.trim() : ''; const year = extractYear(item); const existing = movies.get(tmdbId);  if (existing) { if (!existing.title && title) existing.title = title; if (Number.isNaN(existing.year) && !Number.isNaN(year)) existing.year = year; continue; }  movies.set(tmdbId, { tmdb_id: tmdbId, title, year }); }  if ((index + 1) \% 20 === 0 \vert{}\vert{} index === keys.length - 1) { console.log(`  · 已读取 ${index + 1}/${keys.length} 个分块，累计去重电影 ${movies.size} 部`);
     }
   }
 
-  console.log(`  · 共扫描条目 ${scannedEntries} 条`);
-  return { movies, chunks: keys.length };
-}
-
-// ---------------------------------------------------------------------------
-// TMDB
-// ---------------------------------------------------------------------------
-
-/** TMDB 鉴权：v3 API Key 用 query 参数，v4 Read Access Token 用 Bearer 头 */
-function tmdbRequest(key, pathname, searchParams = {}) {
-  const url = new URL(`${TMDB_BASE}${pathname}`);
-  for (const [name, value] of Object.entries(searchParams)) {
-    url.searchParams.set(name, String(value));
-  }
-
-  const headers = { accept: 'application/json' };
-  const looksLikeJwt = key.startsWith('eyJ') && key.length > 100;
-  if (looksLikeJwt) {
-    headers.authorization = `Bearer ${key}`;
+  console.log(`  · 共扫描条目 ${scannedEntries} 条`); return { movies, chunks: keys.length }; }  // --------------------------------------------------------------------------- // TMDB // ---------------------------------------------------------------------------  function tmdbRequest(key, pathname, searchParams = {}) { const url = new URL(`${TMDB_BASE}${pathname}`); for (const [name, value] of Object.entries(searchParams)) { url.searchParams.set(name, String(value)); }  const headers = { accept: 'application/json' }; const looksLikeJwt = key.startsWith('eyJ') && key.length > 100; if (looksLikeJwt) { headers.authorization = `Bearer ${key}`;
   } else {
     url.searchParams.set('api_key', key);
   }
@@ -296,28 +238,31 @@ function tmdbRequest(key, pathname, searchParams = {}) {
   return { url: url.toString(), headers };
 }
 
-/** 拉取 TMDB 高分电影前 50 页，返回按排名排序的 TMDB ID 数组 */
-async function fetchTopRatedRanking(apiKey) {
-  const ranking = [];
+/** 通用 TMDB 分页拉取 */
+async function fetchTmdbList(apiKey, pathname, params, maxPages, labelPrefix) {
+  const list = [];
   const seen = new Set();
-  let totalPages = TOP_PAGES;
+  let totalPages = maxPages;
 
-  for (let page = 1; page <= Math.min(TOP_PAGES, totalPages); page += 1) {
-    const { url, headers } = tmdbRequest(apiKey, '/movie/top_rated', {
+  for (let page = 1; page <= Math.min(maxPages, totalPages); page += 1) {
+    const { url, headers } = tmdbRequest(apiKey, pathname, {
       language: 'zh-CN',
+      ...params,
       page,
     });
 
-    const response = await fetchWithRetry(url, { headers }, { label: `TMDB top_rated 第 ${page} 页` });
-    const payload = await readJson(response, `TMDB top_rated 第 ${page} 页`);
+    const response = await fetchWithRetry(url, { headers }, { label: `${labelPrefix} 第 ${page} 页` });
+    const payload = await readJson(response, `${labelPrefix} 第 ${page} 页`);
 
     const results = Array.isArray(payload?.results) ? payload.results : [];
-    for (const movie of results) {
-      const id = Number(movie?.id);
-      if (!Number.isInteger(id) || id <= 0) continue;
-      if (seen.has(id)) continue;
+    for (const item of results) {
+      const id = Number(item?.id);
+      if (!Number.isInteger(id) || id <= 0 || seen.has(id)) continue;
       seen.add(id);
-      ranking.push({ id, title: typeof movie.title === 'string' ? movie.title : '' });
+      list.push({
+        id,
+        title: typeof (item.title ?? item.name) === 'string' ? (item.title ?? item.name) : '',
+      });
     }
 
     if (Number.isInteger(payload?.total_pages) && payload.total_pages > 0) {
@@ -325,35 +270,45 @@ async function fetchTopRatedRanking(apiKey) {
     }
 
     if (results.length === 0) break;
-    if (page < Math.min(TOP_PAGES, totalPages)) await sleep(60);
+    if (page < Math.min(maxPages, totalPages)) await sleep(60);
   }
 
-  return ranking;
+  return list;
+}
+
+/** 与本地 D1 电影库取交集 */
+function intersectWithLocal(tmdbList, localMovies) {
+  const matched = [];
+  for (const item of tmdbList) {
+    const local = localMovies.get(item.id);
+    if (!local) continue;
+    matched.push({
+      tmdb_id: local.tmdb_id,
+      title: local.title || item.title,
+      year: local.year,
+    });
+  }
+  return matched;
 }
 
 // ---------------------------------------------------------------------------
-// 片单组装
+// 片单组装（已预留 tmdbType 参数，后续支持 'tv' 剧集）
 // ---------------------------------------------------------------------------
 
-/**
- * 把位置线性映射到 1-100（越小越靠前）。
- * 第 0 个为 1，最后一个为 100。
- */
 function sortValue(index, total) {
   if (total <= 1) return SORT_MIN;
   const raw = SORT_MIN + (index * (SORT_MAX - SORT_MIN)) / (total - 1);
   return Math.min(SORT_MAX, Math.max(SORT_MIN, Math.round(raw)));
 }
 
-/** 生成符合 emos 动态片单格式的对象 */
-function buildPlaylist(name, entries, updatedAt) {
+function buildPlaylist(name, entries, updatedAt, tmdbType = 'movie') {
   return {
     name,
-    cover: 'https://github.com/edwin99701.png',
+    cover: PLAYLIST_COVER,
     updated_at: updatedAt,
     videos: entries.map((entry, index) => ({
       tmdb_id: entry.tmdb_id,
-      tmdb_type: 'movie',
+      tmdb_type: tmdbType,
       title: entry.title,
       sort: sortValue(index, entries.length),
     })),
@@ -362,8 +317,7 @@ function buildPlaylist(name, entries, updatedAt) {
 
 async function writePlaylist(fileName, playlist) {
   const filePath = path.join(OUTPUT_DIR, fileName);
-  await writeFile(filePath, `${JSON.stringify(playlist, null, 2)}\n`, 'utf8');
-  console.log(`  ✓ ${fileName}（${playlist.videos.length} 条）→ ${filePath}`);
+  await writeFile(filePath, `${JSON.stringify(playlist, null, 2)}\n`, 'utf8'); console.log(`  ✓ ${fileName}（${playlist.videos.length} 条）→ ${filePath}`);
   return filePath;
 }
 
@@ -389,64 +343,55 @@ function readConfig() {
     .map(([name]) => name);
 
   if (missing.length > 0) {
-    throw new Error(`缺少环境变量：${missing.join('、')}`);
-  }
+    throw new Error(`缺少环境变量：${missing.join('、')}`); }  return config; }  async function main() { const startedAt = Date.now(); const config = readConfig();  console.log('== 1/4 读取 D1 电影库 =='); const { movies, chunks } = await collectMovies(config); const allMovies = [...movies.values()];  console.log('== 2/4 生成「近几年新片」（混入华语新片） =='); const zhRecentRaw = await fetchTmdbList( config.tmdbApiKey, '/discover/movie', { with_original_language: 'zh\vert{}cn', 'primary_release_date.gte': `${RECENT_MIN_YEAR}-01-01`,
+      sort_by: 'popularity.desc',
+    },
+    RECENT_ZH_PAGES,
+    'TMDB 华语新片',
+  );
+  const zhRecentMatched = intersectWithLocal(zhRecentRaw, movies)
+    .sort((a, b) => (b.year || 0) - (a.year || 0));
 
-  return config;
-}
-
-async function main() {
-  const startedAt = Date.now();
-  const config = readConfig();
-
-  console.log('== 1/4 读取 D1 电影库 ==');
-  const { movies, chunks } = await collectMovies(config);
-  const allMovies = [...movies.values()];
-
-  console.log('== 2/4 生成「近几年新片」 ==');
-  const recent = allMovies
+  const allRecent = allMovies
     .filter((movie) => Number.isFinite(movie.year) && movie.year >= RECENT_MIN_YEAR)
-    .sort((a, b) => b.year - a.year || a.tmdb_id - b.tmdb_id)
-    .slice(0, RECENT_LIMIT);
+    .sort((a, b) => b.year - a.year || a.tmdb_id - b.tmdb_id);
 
-  console.log('== 3/4 生成「高分电影」 ==');
-  const ranking = await fetchTopRatedRanking(config.tmdbApiKey);
-  const top = [];
-  for (const ranked of ranking) {
-    const movie = movies.get(ranked.id);
-    if (!movie) continue;
-    top.push({
-      tmdb_id: movie.tmdb_id,
-      title: movie.title || ranked.title,
-    });
-  }
-  console.log(`  · TMDB 榜单收录 ${ranking.length} 部，与本地库交集 ${top.length} 部`);
+  // 每 1 部华语新片 + 2 部全局新片交替混排
+  const recent = interleaveUnique(zhRecentMatched, allRecent, 1, 2, RECENT_LIMIT);
+  console.log(`  · 命中华语新片 ${zhRecentMatched.length} 部，混排后输出 ${recent.length} 部`);
 
-  if (top.length === 0) {
-    console.warn('  ! 交集为空，请检查 TMDB 与本地库的 ID 口径是否一致');
-  }
+  console.log('== 3/4 生成「高分电影」（混入华语高分） ==');
+  const globalTopRaw = await fetchTmdbList(
+    config.tmdbApiKey,
+    '/movie/top_rated',
+    {},
+    TOP_GLOBAL_PAGES,
+    'TMDB 全球高分',
+  );
+  const zhTopRaw = await fetchTmdbList(
+    config.tmdbApiKey,
+    '/discover/movie',
+    {
+      with_original_language: 'zh|cn',
+      sort_by: 'vote_average.desc',
+      'vote_count.gte': 50,
+    },
+    TOP_ZH_PAGES,
+    'TMDB 华语高分',
+  );
 
-  console.log('== 4/4 写入产物 ==');
-  const updatedAt = new Date().toISOString();
-  await mkdir(OUTPUT_DIR, { recursive: true });
-  await writePlaylist('recent.json', buildPlaylist(RECENT_NAME, recent, updatedAt));
-  await writePlaylist('top.json', buildPlaylist(TOP_NAME, top, updatedAt));
+  const globalTopMatched = intersectWithLocal(globalTopRaw, movies);
+  const zhTopMatched = intersectWithLocal(zhTopRaw, movies);
 
-  console.log('');
-  console.log('== 汇总 ==');
-  console.log(`  分块数：${chunks}`);
-  console.log(`  去重后总电影数：${movies.size}`);
-  console.log(`  「${RECENT_NAME}」：${recent.length} 条`);
-  console.log(`  「${TOP_NAME}」：${top.length} 条`);
-  console.log(`  耗时：${((Date.now() - startedAt) / 1000).toFixed(1)}s`);
-  console.log(`  输出目录：${OUTPUT_DIR}`);
+  // 每 2 部全球高分 + 1 部华语高分交替混排
+  const top = interleaveUnique(globalTopMatched, zhTopMatched, 2, 1, TOP_LIMIT);
+  console.log(`  · 命中全球高分 ${globalTopMatched.length} 部，华语高分 ${zhTopMatched.length} 部，混排后输出 ${top.length} 部`);  console.log('== 4/4 写入产物 =='); const updatedAt = new Date().toISOString(); await mkdir(OUTPUT_DIR, { recursive: true }); await writePlaylist('recent.json', buildPlaylist(RECENT_NAME, recent, updatedAt, 'movie')); await writePlaylist('top.json', buildPlaylist(TOP_NAME, top, updatedAt, 'movie'));  console.log(''); console.log('== 汇总 =='); console.log(`  分块数：${chunks}`);
+  console.log(`  去重后总电影数：${movies.size}`); console.log(`  「${RECENT_NAME}」：${recent.length} 条`); console.log(`  「${TOP_NAME}」：${top.length} 条`); console.log(`  耗时：${((Date.now() - startedAt) / 1000).toFixed(1)}s`);
 }
 
 main().catch((error) => {
   console.error('');
-  console.error(`生成失败：${error?.message ?? error}`);
-  if (error?.cause?.message && error.cause.message !== error.message) {
-    console.error(`原因：${error.cause.message}`);
+  console.error(`生成失败：${error?.message ?? error}`); if (error?.cause?.message && error.cause.message !== error.message) { console.error(`原因：${error.cause.message}`);
   }
   process.exitCode = 1;
 });
