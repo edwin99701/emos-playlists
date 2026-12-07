@@ -741,7 +741,7 @@ async function main() {
   ]);
 
   const isReleasedRecent = (movie) =>
-    /^\\d{4}-\\d{2}-\\d{2}$/.test(movie.release_date) &&
+    /^\d{4}-\d{2}-\d{2}$/.test(movie.release_date) &&
     movie.release_date >= earliest && movie.release_date <= today;
 
   const isChineseMovie = (movie) =>
@@ -772,7 +772,7 @@ async function main() {
   ]);
 
   const isReleasedAnytime = (movie) =>
-    /^\\d{4}-\\d{2}-\\d{2}$/.test(movie.release_date) &&
+    /^\d{4}-\d{2}-\d{2}$/.test(movie.release_date) &&
     movie.release_date >= '1900-01-01' &&
     movie.release_date <= today;
 
@@ -806,7 +806,7 @@ async function main() {
   // ------------------------------ 剧集 ------------------------------
   console.log('== 3/5 生成国产、欧美、日韩剧集 ==');
   const isReleasedTv = (show) =>
-    /^\\d{4}-\\d{2}-\\d{2}$/.test(show.release_date) &&
+    /^\d{4}-\d{2}-\d{2}$/.test(show.release_date) &&
     show.release_date >= '1900-01-01' &&
     show.release_date <= today;
 
