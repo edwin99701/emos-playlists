@@ -7,8 +7,7 @@
  *   2. TMDB —— 全局高分榜 + 华语高分/热门新片
  *
  * 产物（emos 动态片单 JSON）：
- *   dist/recent.json —— 近几年新片（华语与海外混排）
- *   dist/top.json    —— 高分电影（全球高分与华语高分混排）
+ *   dist/recent.json —— 单一混合片单（近几年已上映新片 + 全球/华语高分电影）
  */
 
 import { mkdir, writeFile } from 'node:fs/promises';
@@ -28,12 +27,11 @@ const OUTPUT_DIR = process.env.OUTPUT_DIR
 const CACHE_KEY_PREFIX = 'emos_cat_v1';
 const PLAYLIST_COVER = 'https://image.tmdb.org/t/p/w500/q6y0Go1tsGEsmtFryDOJo3dEmqu.jpg';
 
-const RECENT_NAME = '近几年新片';
+const MIXED_NAME = '电影混合片单（近几年新片 + 高分电影）';
 const RECENT_MIN_YEAR = 2023;
-const RECENT_LIMIT = 200; // 先用 200 确保 emos 保存不超时，存住地址后可改大
-
-const TOP_NAME = '高分电影';
-const TOP_LIMIT = 200;    // 同上
+const RECENT_LIMIT = 1000;
+const TOP_LIMIT = 1000;
+const MIXED_LIMIT = 1000; // 首轮测试 1000 条，后续用同一地址逐步提高
 const TOP_GLOBAL_PAGES = 25;
 const TOP_ZH_PAGES = 15;
 const RECENT_ZH_PAGES = 15;
@@ -499,15 +497,16 @@ async function main() {
     `${updatedAtParts.year}-${updatedAtParts.month}-${updatedAtParts.day} ` +
     `${updatedAtParts.hour}:${updatedAtParts.minute}:${updatedAtParts.second}`;
   await mkdir(OUTPUT_DIR, { recursive: true });
-  await writePlaylist('recent.json', buildPlaylist(RECENT_NAME, recent, updatedAt, 'movie'));
-  await writePlaylist('top.json', buildPlaylist(TOP_NAME, top, updatedAt, 'movie'));
+  // 将近几年已上映新片与全球/华语高分电影合并，按 1:1 交替混排并按 TMDB ID 去重。
+  const mixed = interleaveUnique(recent, top, 1, 1, MIXED_LIMIT);
+  console.log(`  · 合并新片 ${recent.length} 部 + 高分电影 ${top.length} 部，去重混排后输出 ${mixed.length} 部`);
+  await writePlaylist('recent.json', buildPlaylist(MIXED_NAME, mixed, updatedAt, 'movie'));
 
   console.log('');
   console.log('== 汇总 ==');
   console.log(`  分块数：${chunks}`);
   console.log(`  去重后总电影数：${movies.size}`);
-  console.log(`  「${RECENT_NAME}」：${recent.length} 条`);
-  console.log(`  「${TOP_NAME}」：${top.length} 条`);
+  console.log(`  「${MIXED_NAME}」：${mixed.length} 条`);
   console.log(`  耗时：${((Date.now() - startedAt) / 1000).toFixed(1)}s`);
 }
 
