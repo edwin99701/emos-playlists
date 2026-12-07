@@ -149,8 +149,11 @@ function interleaveUnique(listA, listB, ratioA, ratioB, limit) {
     while (added < count && getIdx() < list.length && result.length < limit) {
       const item = list[getIdx()];
       setIdx(getIdx() + 1);
-      if (seen.has(item.tmdb_id)) continue;
-      seen.add(item.tmdb_id);
+      // TMDB 原始结果使用 id；与本地库匹配后的条目使用 tmdb_id。
+      // 统一取值，避免原始候选合并时所有条目都被当成 undefined 而去重掉。
+      const itemId = item.tmdb_id ?? item.id;
+      if (itemId === null || itemId === undefined || seen.has(itemId)) continue;
+      seen.add(itemId);
       result.push(item);
       added += 1;
     }
@@ -747,10 +750,17 @@ async function main() {
   const isChineseMovie = (movie) =>
     isChineseLanguage(movie.original_language) ||
     hasAnyOriginCountry(movie, ['CN', 'HK', 'TW']);
+  const zhRecentLanguageCandidates = zhRecentRaw
+    .filter(isReleasedRecent).filter(isChineseMovie);
+  const zhRecentGlobalCandidates = globalRecentRaw
+    .filter(isReleasedRecent).filter(isChineseMovie);
   const zhRecentCandidates = interleaveUnique(
-    zhRecentRaw.filter(isReleasedRecent).filter(isChineseMovie),
-    globalRecentRaw.filter(isReleasedRecent).filter(isChineseMovie),
+    zhRecentLanguageCandidates,
+    zhRecentGlobalCandidates,
     1, 1, MOVIE_CATEGORY_LIMIT,
+  );
+  console.log(
+    `  · 华语电影 TMDB 近期候选：语言筛选 ${zhRecentLanguageCandidates.length}，全球榜命中 ${zhRecentGlobalCandidates.length}，合并去重 ${zhRecentCandidates.length}`,
   );
   const foreignRecentCandidates = globalRecentRaw.filter(isReleasedRecent)
     .filter((movie) => !isChineseMovie(movie));
@@ -776,10 +786,17 @@ async function main() {
     movie.release_date >= '1900-01-01' &&
     movie.release_date <= today;
 
+  const zhTopLanguageCandidates = zhTopRaw
+    .filter(isReleasedAnytime).filter(isChineseMovie);
+  const zhTopGlobalCandidates = globalTopRaw
+    .filter(isReleasedAnytime).filter(isChineseMovie);
   const zhTopCandidates = interleaveUnique(
-    zhTopRaw.filter(isReleasedAnytime).filter(isChineseMovie),
-    globalTopRaw.filter(isReleasedAnytime).filter(isChineseMovie),
+    zhTopLanguageCandidates,
+    zhTopGlobalCandidates,
     1, 1, MOVIE_CATEGORY_LIMIT,
+  );
+  console.log(
+    `  · 华语电影 TMDB 高分候选：语言筛选 ${zhTopLanguageCandidates.length}，全球榜命中 ${zhTopGlobalCandidates.length}，合并去重 ${zhTopCandidates.length}`,
   );
   const foreignTopCandidates = globalTopRaw.filter(isReleasedAnytime)
     .filter((movie) => !isChineseMovie(movie));
