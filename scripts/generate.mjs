@@ -25,17 +25,51 @@ const OUTPUT_DIR = process.env.OUTPUT_DIR
   : path.join(PROJECT_ROOT, 'dist');
 
 const CACHE_KEY_PREFIX = 'emos_cat_v1';
-const PLAYLIST_COVER = 'https://edwin99701.github.io/emos-playlists/cover.jpg';
+const PAGES_BASE_URL = 'https://edwin99701.github.io/emos-playlists';
+const COVER_BASE_URL = `${PAGES_BASE_URL}/covers`;
 
 const MIXED_NAME = '电影精选';
 const RECENT_MIN_YEAR = 2022;
-const RECENT_LIMIT = 2000;
-const TOP_LIMIT = 2000;
-const MIXED_LIMIT = 4000;
+const MOVIE_CATEGORY_LIMIT = 2000;
 const RECENT_GLOBAL_PAGES = 150;
 const RECENT_ZH_PAGES = 60;
 const TOP_GLOBAL_PAGES = 100;
 const TOP_ZH_PAGES = 60;
+
+const TV_POPULAR_PAGES = 40;
+const TV_TOP_PAGES = 30;
+const TV_LIMIT = 1000;
+const TV_CATEGORIES = [
+  {
+    slug: 'chinese-tv',
+    name: '国产剧集',
+    subtitle: 'CHINESE TV SERIES',
+    countries: ['CN', 'HK', 'TW'],
+    popularVoteCount: 10,
+    topVoteCount: 30,
+  },
+  {
+    slug: 'western-tv',
+    name: '欧美剧集',
+    subtitle: 'WESTERN TV SERIES',
+    countries: [
+      'US', 'GB', 'CA', 'AU', 'NZ', 'IE', 'FR', 'DE', 'ES', 'IT',
+      'NL', 'BE', 'CH', 'AT', 'SE', 'NO', 'DK', 'FI', 'PT', 'PL',
+      'CZ', 'GR', 'IS', 'LU', 'RO', 'HU', 'BG', 'HR', 'SI', 'SK',
+      'EE', 'LV', 'LT',
+    ],
+    popularVoteCount: 100,
+    topVoteCount: 150,
+  },
+  {
+    slug: 'japanese-korean-tv',
+    name: '日韩剧集',
+    subtitle: 'JAPANESE & KOREAN TV',
+    countries: ['JP', 'KR'],
+    popularVoteCount: 30,
+    topVoteCount: 50,
+  },
+];
 
 const SORT_MIN = 1;
 const SORT_MAX = 100;
@@ -240,14 +274,17 @@ function extractYear(item) {
   return Number.isFinite(year) && year > 0 ? year : Number.NaN;
 }
 
-async function collectMovies(config) {
+async function collectCatalog(config) {
   const keys = await listChunkKeys(config);
   if (keys.length === 0) {
     throw new Error(`未在 emos_catalog 中找到前缀为 ${CACHE_KEY_PREFIX} 的分块`);
   }
 
   const movies = new Map();
+  const series = new Map();
   let scannedEntries = 0;
+  let movieEntries = 0;
+  let seriesEntries = 0;
 
   for (let index = 0; index < keys.length; index += 1) {
     const cacheKey = keys[index];
@@ -256,14 +293,23 @@ async function collectMovies(config) {
     scannedEntries += items.length;
 
     for (const item of items) {
-      if (item?.Type !== 'Movie') continue;
+      let target;
+      if (item?.Type === 'Movie') {
+        target = movies;
+        movieEntries += 1;
+      } else if (item?.Type === 'Series') {
+        target = series;
+        seriesEntries += 1;
+      } else {
+        continue;
+      }
 
       const tmdbId = extractTmdbId(item.ProviderIds);
       if (tmdbId === null) continue;
 
       const title = typeof item.Name === 'string' ? item.Name.trim() : '';
       const year = extractYear(item);
-      const existing = movies.get(tmdbId);
+      const existing = target.get(tmdbId);
 
       if (existing) {
         if (!existing.title && title) existing.title = title;
@@ -271,16 +317,19 @@ async function collectMovies(config) {
         continue;
       }
 
-      movies.set(tmdbId, { tmdb_id: tmdbId, title, year });
+      target.set(tmdbId, { tmdb_id: tmdbId, title, year });
     }
 
     if ((index + 1) % 20 === 0 || index === keys.length - 1) {
-      console.log(`  · 已读取 ${index + 1}/${keys.length} 个分块，累计去重电影 ${movies.size} 部`);
+      console.log(
+        `  · 已读取 ${index + 1}/${keys.length} 个分块，电影 ${movies.size} 部，剧集 ${series.size} 部`,
+      );
     }
   }
 
-  console.log(`  · 共扫描条目 ${scannedEntries} 条`);
-  return { movies, chunks: keys.length };
+  console.log(`  · 共扫描条目 ${scannedEntries} 条；Movie 条目 ${movieEntries}，Series 条目 ${seriesEntries}`);
+  console.log(`  · 去重后本地库：电影 ${movies.size} 部，剧集 ${series.size} 部`);
+  return { movies, series, chunks: keys.length };
 }
 
 // ---------------------------------------------------------------------------
@@ -305,7 +354,7 @@ function tmdbRequest(key, pathname, searchParams = {}) {
 }
 
 /** 通用 TMDB 分页拉取 */
-async function fetchTmdbList(apiKey, pathname, params, maxPages, labelPrefix) {
+async function fetchTmdbList(apiKey, pathname, params, maxPages, labelPrefix, mediaType = 'movie') {
   const list = [];
   const seen = new Set();
   let totalPages = maxPages;
@@ -327,10 +376,16 @@ async function fetchTmdbList(apiKey, pathname, params, maxPages, labelPrefix) {
       seen.add(id);
       list.push({
         id,
-        release_date: typeof item.release_date === 'string' ? item.release_date : '',
-        title: typeof item.title === 'string' ? item.title : '',
-        original_title: typeof item.original_title === 'string' ? item.original_title : '',
+        // TV 使用 first_air_date；统一映射到 release_date，供通用日期筛选与排序复用。
+        release_date: typeof (mediaType === 'tv' ? item.first_air_date : item.release_date) === 'string'
+          ? (mediaType === 'tv' ? item.first_air_date : item.release_date)
+          : '',
+        title: typeof (item.title ?? item.name) === 'string' ? (item.title ?? item.name) : '',
+        original_title: typeof (item.original_title ?? item.original_name) === 'string'
+          ? (item.original_title ?? item.original_name)
+          : '',
         original_language: typeof item.original_language === 'string' ? item.original_language : '',
+        origin_country: Array.isArray(item.origin_country) ? item.origin_country : [],
         vote_average: Number.isFinite(Number(item.vote_average)) ? Number(item.vote_average) : 0,
         vote_count: Number.isFinite(Number(item.vote_count)) ? Number(item.vote_count) : 0,
         popularity: Number.isFinite(Number(item.popularity)) ? Number(item.popularity) : 0,
@@ -350,6 +405,11 @@ async function fetchTmdbList(apiKey, pathname, params, maxPages, labelPrefix) {
 
 function isChineseLanguage(language) {
   return ['zh', 'cn'].includes(String(language || '').toLowerCase());
+}
+
+function hasAnyOriginCountry(item, countries) {
+  const originCountries = Array.isArray(item.origin_country) ? item.origin_country : [];
+  return originCountries.some((country) => countries.includes(country));
 }
 
 function isChineseReadableTitle(value) {
@@ -447,10 +507,10 @@ function sortValue(index, total, min = SORT_MIN, max = SORT_MAX) {
   return Math.min(max, Math.max(min, Math.round(raw)));
 }
 
-function buildPlaylist(name, entries, updatedAt, tmdbType = 'movie') {
+function buildPlaylist(name, entries, updatedAt, tmdbType = 'movie', coverUrl) {
   return {
     name,
-    cover: PLAYLIST_COVER,
+    cover: coverUrl,
     updated_at: updatedAt,
     videos: entries.map((entry, index) => ({
       tmdb_id: entry.tmdb_id,
@@ -461,7 +521,18 @@ function buildPlaylist(name, entries, updatedAt, tmdbType = 'movie') {
   };
 }
 
-async function createCover(entries, apiKey) {
+function escapeXml(value) {
+  return String(value).replace(/[<>&"']/g, (char) => ({
+    '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&apos;',
+  })[char]);
+}
+
+async function createCover(entries, apiKey, {
+  mediaType = 'movie',
+  playlistName = '电影精选',
+  subtitle = 'MOVIES',
+  coverFile = 'cover.jpg',
+} = {}) {
   const sharp = (await import('sharp')).default;
   const sampleCount = 8;
   const selected = [];
@@ -480,7 +551,8 @@ async function createCover(entries, apiKey) {
 
   const posterResults = await Promise.all(selected.map(async (entry) => {
     try {
-      const request = tmdbRequest(apiKey, '/movie/' + entry.tmdb_id, { language: 'zh-CN' });
+      const detailPath = mediaType === 'tv' ? '/tv/' : '/movie/';
+      const request = tmdbRequest(apiKey, detailPath + entry.tmdb_id, { language: 'zh-CN' });
       const details = await readJson(
         await fetchWithRetry(request.url, { headers: request.headers }, { label: '获取海报信息：' + entry.title }),
         'TMDB 海报信息',
@@ -488,7 +560,7 @@ async function createCover(entries, apiKey) {
       if (!details.poster_path) return null;
 
       const imageUrl = 'https://image.tmdb.org/t/p/w500' + details.poster_path;
-      const response = await fetchWithRetry(imageUrl, {}, { label: '下载电影海报：' + entry.title });
+      const response = await fetchWithRetry(imageUrl, {}, { label: '下载' + playlistName + '海报：' + entry.title });
       if (!response.ok) return null;
 
       return {
@@ -503,7 +575,7 @@ async function createCover(entries, apiKey) {
 
   const posters = posterResults.filter(Boolean);
   if (posters.length < 4) {
-    throw new Error('真实电影海报不足 4 张，停止部署以避免生成空白封面');
+    console.warn(`  ! ${playlistName} 仅取得 ${posters.length} 张真实海报，仍生成分类封面，不中断其他片单`);
   }
 
   const width = 1729;
@@ -522,10 +594,10 @@ async function createCover(entries, apiKey) {
     '<rect width="1729" height="910" fill="url(#light)"/>' +
     '<path d="M610 0 L920 0 L650 910 L340 910 Z" fill="#fff" opacity=".035"/>' +
     '<path d="M0 760 Q380 650 760 910 L0 910 Z" fill="#6c5031" opacity=".08"/>' +
-    '<text x="82" y="390" fill="#fffaf0" font-family="Noto Sans CJK SC, sans-serif" font-size="112" font-weight="700" letter-spacing="2">电影精选</text>' +
+    '<text x="82" y="390" fill="#fffaf0" font-family="Noto Sans CJK SC, sans-serif" font-size="104" font-weight="700" letter-spacing="2">' + escapeXml(playlistName) + '</text>' +
     '<rect x="86" y="448" width="9" height="43" rx="2" fill="#9be36f"/>' +
-    '<text x="126" y="486" fill="#f7f0df" font-family="Arial, sans-serif" font-size="42" font-weight="300" letter-spacing="19">MOVIE</text>' +
-    '<text x="87" y="552" fill="#fff7e6" opacity=".72" font-family="Arial, sans-serif" font-size="18" letter-spacing="4">NEW RELEASES  ·  TOP RATED  ·  WORLD CINEMA</text>' +
+    '<text x="126" y="486" fill="#f7f0df" font-family="Arial, sans-serif" font-size="34" font-weight="300" letter-spacing="8">' + escapeXml(subtitle) + '</text>' +
+    '<text x="87" y="552" fill="#fff7e6" opacity=".72" font-family="Arial, sans-serif" font-size="18" letter-spacing="4">POPULAR  ·  TOP RATED  ·  CURATED FOR YOU</text>' +
     '</svg>',
   );
 
@@ -592,9 +664,10 @@ async function createCover(entries, apiKey) {
     await addLayer(posterRotated);
   }
 
-  const outputPath = path.join(OUTPUT_DIR, 'cover.jpg');
+  const outputPath = path.join(OUTPUT_DIR, coverFile);
+  await mkdir(path.dirname(outputPath), { recursive: true });
   await canvas.composite(composites).jpeg({ quality: 90, mozjpeg: true }).toFile(outputPath);
-  console.log('  ✓ cover.jpg（使用 ' + posters.length + ' 张真实 TMDB 电影海报）→ ' + outputPath);
+  console.log('  ✓ ' + coverFile + '（使用 ' + posters.length + ' 张真实 TMDB ' + (mediaType === 'tv' ? '剧集' : '电影') + '海报）→ ' + outputPath);
 }
 
 async function writePlaylist(fileName, playlist) {
@@ -636,13 +709,15 @@ async function main() {
   const startedAt = Date.now();
   const config = readConfig();
 
-  console.log('== 1/4 读取 D1 电影库 ==');
-  const { movies, chunks } = await collectMovies(config);
+  console.log('== 1/5 读取 D1 电影与剧集库 ==');
+  const { movies, series, chunks } = await collectCatalog(config);
 
-  console.log('== 2/4 生成「近几年已上映热门电影」（2022年至今） ==');
   const today = new Intl.DateTimeFormat('sv-SE', {
     timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
   }).format(new Date());
+
+  // ------------------------------ 电影 ------------------------------
+  console.log('== 2/5 生成华语电影与外语电影 ==');
   const earliest = `${RECENT_MIN_YEAR}-01-01`;
   const theatricalParams = { with_release_type: '2|3' };
   const recentParams = {
@@ -666,99 +741,175 @@ async function main() {
   ]);
 
   const isReleasedRecent = (movie) =>
-    /^\d{4}-\d{2}-\d{2}$/.test(movie.release_date) &&
+    /^\\d{4}-\\d{2}-\\d{2}$/.test(movie.release_date) &&
     movie.release_date >= earliest && movie.release_date <= today;
 
-  const zhRecentDateFiltered = zhRecentRaw.filter(isReleasedRecent)
-    .filter((movie) => isChineseLanguage(movie.original_language));
-  const globalRecentDateFiltered = globalRecentRaw.filter(isReleasedRecent)
+  const zhRecentCandidates = interleaveUnique(
+    zhRecentRaw.filter(isReleasedRecent).filter((movie) => isChineseLanguage(movie.original_language)),
+    globalRecentRaw.filter(isReleasedRecent).filter((movie) => isChineseLanguage(movie.original_language)),
+    1, 1, MOVIE_CATEGORY_LIMIT,
+  );
+  const foreignRecentCandidates = globalRecentRaw.filter(isReleasedRecent)
     .filter((movie) => !isChineseLanguage(movie.original_language));
-  const zhRecentMatched = sortRecentEntries(intersectWithLocal(zhRecentDateFiltered, movies));
-  const globalRecentMatched = sortRecentEntries(intersectWithLocal(globalRecentDateFiltered, movies));
-  console.log(
-    `  · 新片候选诊断：TMDB 原始 ${globalRecentRaw.length + zhRecentRaw.length} 部；日期/语言筛选后 海外 ${globalRecentDateFiltered.length}、华语 ${zhRecentDateFiltered.length}；本地库匹配后 海外 ${globalRecentMatched.length}、华语 ${zhRecentMatched.length}`,
-  );
 
-  const recent = interleaveUnique(
-    globalRecentMatched, zhRecentMatched, 1, 1, RECENT_LIMIT,
-  );
-  console.log(
-    `  · 近年热门院线片：海外 ${globalRecentMatched.length} 部，华语 ${zhRecentMatched.length} 部，1:1 混排后 ${recent.length} 部`,
-  );
-
-  console.log('== 3/4 生成「高分电影」（统一排除未来上映及低评价量冷门片） ==');
-  const globalTopRaw = await fetchTmdbList(
-    config.tmdbApiKey,
-    '/movie/top_rated',
-    {},
-    TOP_GLOBAL_PAGES,
-    'TMDB 全球高分',
-  );
-  const zhTopRaw = await fetchTmdbList(
-    config.tmdbApiKey,
-    '/discover/movie',
-    {
-      with_original_language: 'zh|cn',
-      'vote_average.gte': 6.8,
-      'vote_count.gte': 100,
-      sort_by: 'popularity.desc',
-    },
-    TOP_ZH_PAGES,
-    'TMDB 华语高分',
-  );
+  const [globalTopRaw, zhTopRaw] = await Promise.all([
+    fetchTmdbList(
+      config.tmdbApiKey, '/movie/top_rated', {}, TOP_GLOBAL_PAGES, 'TMDB 全球高分电影',
+    ),
+    fetchTmdbList(
+      config.tmdbApiKey, '/discover/movie',
+      {
+        with_original_language: 'zh|cn',
+        'vote_average.gte': 6.8,
+        'vote_count.gte': 100,
+        sort_by: 'popularity.desc',
+      },
+      TOP_ZH_PAGES, 'TMDB 华语高分电影',
+    ),
+  ]);
 
   const isReleasedAnytime = (movie) =>
-    /^\d{4}-\d{2}-\d{2}$/.test(movie.release_date) &&
+    /^\\d{4}-\\d{2}-\\d{2}$/.test(movie.release_date) &&
     movie.release_date >= '1900-01-01' &&
     movie.release_date <= today;
 
-  const globalTopDateFiltered = globalTopRaw.filter(isReleasedAnytime)
+  const zhTopCandidates = interleaveUnique(
+    zhTopRaw.filter(isReleasedAnytime).filter((movie) => isChineseLanguage(movie.original_language)),
+    globalTopRaw.filter(isReleasedAnytime).filter((movie) => isChineseLanguage(movie.original_language)),
+    1, 1, MOVIE_CATEGORY_LIMIT,
+  );
+  const foreignTopCandidates = globalTopRaw.filter(isReleasedAnytime)
     .filter((movie) => !isChineseLanguage(movie.original_language));
-  const zhTopDateFiltered = zhTopRaw.filter(isReleasedAnytime)
-    .filter((movie) => isChineseLanguage(movie.original_language));
-  const globalTopMatched = sortQualityEntries(intersectWithLocal(globalTopDateFiltered, movies));
-  const zhTopMatched = sortQualityEntries(intersectWithLocal(zhTopDateFiltered, movies));
-  console.log(
-    `  · 高分片候选诊断：TMDB 原始 ${globalTopRaw.length + zhTopRaw.length} 部；日期/语言筛选后 海外 ${globalTopDateFiltered.length}、华语 ${zhTopDateFiltered.length}；本地库匹配后 海外 ${globalTopMatched.length}、华语 ${zhTopMatched.length}`,
+
+  const chineseRecent = sortRecentEntries(intersectWithLocal(zhRecentCandidates, movies));
+  const foreignRecent = sortRecentEntries(intersectWithLocal(foreignRecentCandidates, movies));
+  const chineseTop = sortQualityEntries(intersectWithLocal(zhTopCandidates, movies));
+  const foreignTop = sortQualityEntries(intersectWithLocal(foreignTopCandidates, movies));
+
+  const chineseMovies = interleaveUnique(
+    chineseRecent, chineseTop, 1, 1, MOVIE_CATEGORY_LIMIT,
+  );
+  const foreignMovies = interleaveUnique(
+    foreignRecent, foreignTop, 1, 1, MOVIE_CATEGORY_LIMIT,
   );
 
-  const top = interleaveUnique(
-    globalTopMatched, zhTopMatched, 1, 1, TOP_LIMIT,
+  console.log(
+    `  · 华语电影：近期热门 ${chineseRecent.length} + 高分 ${chineseTop.length}，去重后 ${chineseMovies.length} 部`,
   );
   console.log(
-    `  · 高分电影：海外 ${globalTopMatched.length} 部，华语 ${zhTopMatched.length} 部，1:1 混排后 ${top.length} 部`,
+    `  · 外语电影：近期热门 ${foreignRecent.length} + 高分 ${foreignTop.length}，去重后 ${foreignMovies.length} 部`,
   );
 
-  console.log('== 4/4 写入产物 ==');
-  const updatedAtParts = Object.fromEntries(
-    new Intl.DateTimeFormat('en-CA', {
-      timeZone: 'Asia/Shanghai',
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-      second: '2-digit',
-      hourCycle: 'h23',
-    }).formatToParts(new Date()).map((part) => [part.type, part.value]),
-  );
-  const updatedAt =
-    `${updatedAtParts.year}-${updatedAtParts.month}-${updatedAtParts.day} ` +
-    `${updatedAtParts.hour}:${updatedAtParts.minute}:${updatedAtParts.second}`;
+  // ------------------------------ 剧集 ------------------------------
+  console.log('== 3/5 生成国产、欧美、日韩剧集 ==');
+  const isReleasedTv = (show) =>
+    /^\\d{4}-\\d{2}-\\d{2}$/.test(show.release_date) &&
+    show.release_date >= '1900-01-01' &&
+    show.release_date <= today;
+
+  const tvPlaylists = [];
+  for (const category of TV_CATEGORIES) {
+    console.log(`  · 正在筛选 ${category.name}（${category.countries.join('/')}）`);
+    const countryFilter = category.countries.join('|');
+
+    const [popularRaw, topRaw] = await Promise.all([
+      fetchTmdbList(
+        config.tmdbApiKey,
+        '/discover/tv',
+        {
+          with_origin_country: countryFilter,
+          'first_air_date.lte': today,
+          'vote_count.gte': category.popularVoteCount,
+          sort_by: 'popularity.desc',
+        },
+        TV_POPULAR_PAGES,
+        'TMDB ' + category.name + '热门剧集',
+        'tv',
+      ),
+      fetchTmdbList(
+        config.tmdbApiKey,
+        '/discover/tv',
+        {
+          with_origin_country: countryFilter,
+          'first_air_date.lte': today,
+          'vote_average.gte': 7.0,
+          'vote_count.gte': category.topVoteCount,
+          sort_by: 'vote_average.desc',
+        },
+        TV_TOP_PAGES,
+        'TMDB ' + category.name + '高分剧集',
+        'tv',
+      ),
+    ]);
+
+    const popularCandidates = popularRaw.filter(isReleasedTv)
+      .filter((show) => hasAnyOriginCountry(show, category.countries));
+    const topCandidates = topRaw.filter(isReleasedTv)
+      .filter((show) => hasAnyOriginCountry(show, category.countries));
+
+    const popularMatched = sortRecentEntries(intersectWithLocal(popularCandidates, series));
+    const topMatched = sortQualityEntries(intersectWithLocal(topCandidates, series));
+    const entries = interleaveUnique(popularMatched, topMatched, 1, 1, TV_LIMIT);
+
+    console.log(
+      `  · ${category.name}：TMDB 热门 ${popularRaw.length} / 高分 ${topRaw.length}；日期及地区筛选后 ${popularCandidates.length} / ${topCandidates.length}；本地库匹配 ${popularMatched.length} / ${topMatched.length}；最终 ${entries.length} 部`,
+    );
+
+    tvPlaylists.push({ ...category, entries });
+  }
+
+  // ------------------------------ 写入 ------------------------------
+  console.log('== 4/5 生成分类封面与 JSON ==');
   await mkdir(OUTPUT_DIR, { recursive: true });
-  // 恢复近期热门片 + 高分片双池结构，最终按 1:1 交替并按 TMDB ID 去重。
-  const mixed = interleaveUnique(recent, top, 1, 1, MIXED_LIMIT);
-  console.log(
-    `  · 双片池合并：近期热门 ${recent.length} 部 + 高分电影 ${top.length} 部，去重后输出 ${mixed.length} 部`,
-  );
-  await createCover(mixed, config.tmdbApiKey);
-  await writePlaylist('recent.json', buildPlaylist(MIXED_NAME, mixed, updatedAt, 'movie'));
 
-  console.log('');
-  console.log('== 汇总 ==');
-  console.log(`  分块数：${chunks}`);
-  console.log(`  去重后总电影数：${movies.size}`);
-  console.log(`  「${MIXED_NAME}」：${mixed.length} 条`);
+  const outputs = [
+    {
+      file: 'recent.json',
+      slug: 'chinese-movies',
+      name: '华语电影',
+      subtitle: 'CHINESE MOVIES',
+      mediaType: 'movie',
+      entries: chineseMovies,
+    },
+    {
+      file: 'foreign-movies.json',
+      slug: 'foreign-movies',
+      name: '外语电影',
+      subtitle: 'WORLD CINEMA',
+      mediaType: 'movie',
+      entries: foreignMovies,
+    },
+    ...tvPlaylists.map((category) => ({
+      file: category.slug + '.json',
+      slug: category.slug,
+      name: category.name,
+      subtitle: category.subtitle,
+      mediaType: 'tv',
+      entries: category.entries,
+    })),
+  ];
+
+  for (const output of outputs) {
+    const coverFile = `covers/${output.slug}.jpg`;
+    const coverUrl = `${COVER_BASE_URL}/${output.slug}.jpg`;
+    await createCover(output.entries, config.tmdbApiKey, {
+      mediaType: output.mediaType,
+      playlistName: output.name,
+      subtitle: output.subtitle,
+      coverFile,
+    });
+    await writePlaylist(
+      output.file,
+      buildPlaylist(output.name, output.entries, today + ' 00:00:00', output.mediaType, coverUrl),
+    );
+  }
+
+  console.log('== 5/5 汇总 ==');
+  console.log(`  D1 分块数：${chunks}`);
+  console.log(`  本地库：电影 ${movies.size} 部，剧集 ${series.size} 部`);
+  for (const output of outputs) {
+    console.log(`  「${output.name}」：${output.entries.length} 条`);
+  }
   console.log(`  耗时：${((Date.now() - startedAt) / 1000).toFixed(1)}s`);
 }
 
