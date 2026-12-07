@@ -37,6 +37,7 @@ const TOP_LIMIT = 200;    // 同上
 const TOP_GLOBAL_PAGES = 25;
 const TOP_ZH_PAGES = 15;
 const RECENT_ZH_PAGES = 15;
+const RECENT_GLOBAL_PAGES = 50;
 
 const SORT_MIN = 1;
 const SORT_MAX = 100;
@@ -328,6 +329,7 @@ async function fetchTmdbList(apiKey, pathname, params, maxPages, labelPrefix) {
       seen.add(id);
       list.push({
         id,
+        release_date: typeof item.release_date === 'string' ? item.release_date : '',
         title: typeof (item.title ?? item.name) === 'string' ? (item.title ?? item.name) : '',
       });
     }
@@ -423,30 +425,35 @@ async function main() {
 
   console.log('== 1/4 读取 D1 电影库 ==');
   const { movies, chunks } = await collectMovies(config);
-  const allMovies = [...movies.values()];
 
   console.log('== 2/4 生成「近几年新片」（混入华语新片） ==');
+  const today = new Intl.DateTimeFormat('sv-SE', {
+    timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
+  }).format(new Date());
+  const earliest = `${RECENT_MIN_YEAR}-01-01`;
+  const recentParams = {
+    'primary_release_date.gte': earliest,
+    'primary_release_date.lte': today,
+    sort_by: 'popularity.desc',
+  };
   const zhRecentRaw = await fetchTmdbList(
-    config.tmdbApiKey,
-    '/discover/movie',
-    {
-      with_original_language: 'zh|cn',
-      'primary_release_date.gte': `${RECENT_MIN_YEAR}-01-01`,
-      sort_by: 'popularity.desc',
-    },
-    RECENT_ZH_PAGES,
-    'TMDB 华语新片',
+    config.tmdbApiKey, '/discover/movie',
+    { ...recentParams, with_original_language: 'zh|cn' },
+    RECENT_ZH_PAGES, 'TMDB 华语新片',
   );
-  const zhRecentMatched = intersectWithLocal(zhRecentRaw, movies)
-    .sort((a, b) => (b.year || 0) - (a.year || 0));
-
-  const allRecent = allMovies
-    .filter((movie) => Number.isFinite(movie.year) && movie.year >= RECENT_MIN_YEAR)
-    .sort((a, b) => b.year - a.year || a.tmdb_id - b.tmdb_id);
-
-  // 每 1 部华语新片 + 2 部全局新片交替混排
+  const globalRecentRaw = await fetchTmdbList(
+    config.tmdbApiKey, '/discover/movie',
+    recentParams, RECENT_GLOBAL_PAGES, 'TMDB 全球新片',
+  );
+  // 二次校验实际上映日期，不再仅凭本地 ProductionYear 判断。
+  const isReleasedRecent = (movie) =>
+    /^\d{4}-\d{2}-\d{2}$/.test(movie.release_date) &&
+    movie.release_date >= earliest && movie.release_date <= today;
+  const zhRecentMatched = intersectWithLocal(zhRecentRaw.filter(isReleasedRecent), movies);
+  const allRecent = intersectWithLocal(globalRecentRaw.filter(isReleasedRecent), movies);
+  // 每 1 部华语新片 + 2 部全局新片交替混排，自动去重。
   const recent = interleaveUnique(zhRecentMatched, allRecent, 1, 2, RECENT_LIMIT);
-  console.log(`  · 命中华语新片 ${zhRecentMatched.length} 部，混排后输出 ${recent.length} 部`);
+  console.log(`  · 命中华语新片 ${zhRecentMatched.length} 部，全球新片 ${allRecent.length} 部，混排后输出 ${recent.length} 部`);
 
   console.log('== 3/4 生成「高分电影」（混入华语高分） ==');
   const globalTopRaw = await fetchTmdbList(
