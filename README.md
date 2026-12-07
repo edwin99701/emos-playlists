@@ -1,37 +1,56 @@
 # emos-playlists
 
-用 Cloudflare D1 里的电影库 + TMDB 榜单，自动生成 [emos](https://github.com/edwin99701) 动态片单 JSON，并通过 GitHub Actions 定时发布到 GitHub Pages。
+从 Cloudflare D1 的 `emos_catalog` 读取本地 Emby/Jellyfin 媒体库，结合 TMDB 生成 EMOS Club 动态片单，并通过 GitHub Pages 发布。
 
-零 npm 依赖，只用 Node.js 20 内置的 `fetch`。
+## 输出片单
 
-## 产物
-
-| 文件 | 片单名 | 说明 |
+| JSON 文件 | 片单名称 | 类型 |
 | --- | --- | --- |
-| `dist/recent.json` | 近几年新片 | `ProductionYear >= 2023`，年份倒序，最多 1500 部 |
-| `dist/top.json` | 高分电影 | TMDB `/movie/top_rated` 前 50 页 ∩ 本地库，保持原排名 |
+| `dist/recent.json` | 华语电影 | `movie` |
+| `dist/foreign-movies.json` | 外语电影 | `movie` |
+| `dist/chinese-tv.json` | 国产剧集 | `tv` |
+| `dist/western-tv.json` | 欧美剧集 | `tv` |
+| `dist/japanese-korean-tv.json` | 日韩剧集 | `tv` |
 
-格式：
+每个片单都有独立封面，封面由 TMDB 返回的真实电影/剧集海报生成，输出在 `dist/covers/`。
 
-```json
-{
-  "name": "近几年新片",
-  "cover": "",
-  "updated_at": "2026-01-01T00:00:00.000Z",
-  "videos": [
-    { "tmdb_id": 123456, "tmdb_type": "movie", "title": "片名", "sort": 1 }
-  ]
-}
-```
+GitHub Pages 地址：
 
-`sort` 由列表位置线性映射到 `1–100`，越靠前越小。
+- `https://edwin99701.github.io/emos-playlists/recent.json`
+- `https://edwin99701.github.io/emos-playlists/foreign-movies.json`
+- `https://edwin99701.github.io/emos-playlists/chinese-tv.json`
+- `https://edwin99701.github.io/emos-playlists/western-tv.json`
+- `https://edwin99701.github.io/emos-playlists/japanese-korean-tv.json`
 
-## 生成逻辑
+## 分类与筛选
 
-1. 从 `emos_catalog` 查出所有 `emos_cat_v1%` 分块键；
-2. 按 key 逐块取 `data`，避免一次拉取过大；
-3. 解析每块 JSON，只保留 `Type === "Movie"` 且 `ProviderIds.Tmdb` 为纯数字、非 0 的条目，按 TMDB ID 去重；
-4. 用去重后的电影库生成「近几年新片」，用 TMDB 前 50 页榜单与电影库取交集生成「高分电影」。
+### 电影
+
+- 华语电影：按 TMDB 原始语言 `zh/cn` 分类，结合 2022 年以来已上映院线热门电影与华语高分电影。
+- 外语电影：排除 `zh/cn` 原始语言，结合 2022 年以来已上映院线热门电影与全球高分榜。
+- 近期电影按 TMDB 热度优先排序；高分片按评分、评价人数和热度排序。
+- 所有电影统一校验实际上映日期，不收录未来上映条目。
+- 每个电影片单最多 2000 条。
+
+### 剧集
+
+- 国产剧集：TMDB 制作/播出来源国家为中国大陆、香港或台湾（CN/HK/TW）。
+- 欧美剧集：TMDB 来源国家为美国、英国、加拿大、澳大利亚、新西兰、爱尔兰及欧洲国家。
+- 日韩剧集：TMDB 来源国家为日本或韩国。
+- 每个分类合并热门剧集和高分剧集，按 TMDB ID 去重。
+- 统一校验首播日期，不收录未来首播条目。
+- 每个剧集片单最多 1000 条。
+
+所有片单只输出本地 D1 媒体库中存在 TMDB ID、且能解析出可读片名的项目。中文片名优先，没有可用中文名时回退到英文名。
+
+## 数据流程
+
+1. 从 `emos_catalog` 查询 `emos_cat_v1%` 分块。
+2. 解析 `Type === "Movie"` 和 `Type === "Series"`，分别按 TMDB ID 去重。
+3. 使用 TMDB 电影与剧集接口获取热门/高分候选。
+4. 按片单类别、上映/首播日期及本地媒体库交集筛选。
+5. 为五个分类生成独立 JSON 与海报拼贴封面。
+6. GitHub Actions 将 `dist/` 发布到 GitHub Pages。
 
 ## 环境变量
 
@@ -39,39 +58,22 @@
 | --- | --- |
 | `CF_ACCOUNT_ID` | Cloudflare 账户 ID |
 | `CF_D1_DATABASE_ID` | D1 数据库 ID |
-| `CF_API_TOKEN` | 具备 D1 读权限的 API Token |
-| `TMDB_API_KEY` | TMDB v3 API Key（也兼容 v4 Read Access Token） |
-
-## 本地运行
-
-```bash
-export CF_ACCOUNT_ID=...
-export CF_D1_DATABASE_ID=...
-export CF_API_TOKEN=...
-export TMDB_API_KEY=...
-
-node scripts/generate.mjs
-```
-
-可选 `OUTPUT_DIR` 覆盖输出目录（默认 `dist`）。
+| `CF_API_TOKEN` | 具备 D1 读取权限的 API Token |
+| `TMDB_API_KEY` | TMDB v3 API Key 或 v4 Read Access Token |
 
 ## 自动更新
 
-`.github/workflows/update.yml` 在以下时间运行（北京时间）：
+`.github/workflows/update.yml` 每天按北京时间 07:30 和 16:30 运行，也支持在 GitHub Actions 页面手动运行。
 
-- `07:30`
-- `16:30`
+EMOS 动态抓取的自动同步时间由 EMOS 平台自身控制。新增片单后，需要在 EMOS 中分别创建/配置对应动态抓取地址。
 
-也支持在 Actions 页面手动 `workflow_dispatch`。
+## 本地运行
 
-发布前需要在仓库 **Settings → Pages → Source** 选择 **GitHub Actions**，并把 4 个环境变量配置为仓库 Secrets。
+需要 Node.js 20+。封面生成使用 `sharp`：
 
-## 目录结构
-
+```bash
+npm install --no-save --package-lock=false sharp@0.34.5
+node scripts/generate.mjs
 ```
-.
-├── .github/workflows/update.yml
-├── scripts/generate.mjs
-├── package.json
-└── README.md
-```
+
+GitHub Actions 会安装 `sharp` 与 Noto CJK 字体后执行生成流程。
