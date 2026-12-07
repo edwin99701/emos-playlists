@@ -390,14 +390,11 @@ function resolveDisplayTitle(item, local) {
 }
 
 /** 与本地 D1 电影库取交集，并携带上映、评分、热度字段供后续排序。 */
-function intersectWithLocal(tmdbList, localMovies, maxYear = Number.POSITIVE_INFINITY) {
+function intersectWithLocal(tmdbList, localMovies) {
   const matched = [];
   for (const item of tmdbList) {
     const local = localMovies.get(item.id);
     if (!local) continue;
-
-    const localYear = Number(local.year);
-    if (Number.isFinite(localYear) && localYear > maxYear) continue;
 
     const title = resolveDisplayTitle(item, local);
     if (!title) continue;
@@ -646,7 +643,6 @@ async function main() {
   const today = new Intl.DateTimeFormat('sv-SE', {
     timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
   }).format(new Date());
-  const maxYear = Number(today.slice(0, 4));
   const earliest = `${RECENT_MIN_YEAR}-01-01`;
   const theatricalParams = { with_release_type: '2|3' };
   const recentParams = {
@@ -670,21 +666,18 @@ async function main() {
   ]);
 
   const isReleasedRecent = (movie) =>
-    /^\\d{4}-\\d{2}-\\d{2}$/.test(movie.release_date) &&
+    /^\d{4}-\d{2}-\d{2}$/.test(movie.release_date) &&
     movie.release_date >= earliest && movie.release_date <= today;
 
-  const zhRecentMatched = sortRecentEntries(intersectWithLocal(
-    zhRecentRaw.filter(isReleasedRecent)
-      .filter((movie) => isChineseLanguage(movie.original_language)),
-    movies,
-    maxYear,
-  ));
-  const globalRecentMatched = sortRecentEntries(intersectWithLocal(
-    globalRecentRaw.filter(isReleasedRecent)
-      .filter((movie) => !isChineseLanguage(movie.original_language)),
-    movies,
-    maxYear,
-  ));
+  const zhRecentDateFiltered = zhRecentRaw.filter(isReleasedRecent)
+    .filter((movie) => isChineseLanguage(movie.original_language));
+  const globalRecentDateFiltered = globalRecentRaw.filter(isReleasedRecent)
+    .filter((movie) => !isChineseLanguage(movie.original_language));
+  const zhRecentMatched = sortRecentEntries(intersectWithLocal(zhRecentDateFiltered, movies));
+  const globalRecentMatched = sortRecentEntries(intersectWithLocal(globalRecentDateFiltered, movies));
+  console.log(
+    `  · 新片候选诊断：TMDB 原始 ${globalRecentRaw.length + zhRecentRaw.length} 部；日期/语言筛选后 海外 ${globalRecentDateFiltered.length}、华语 ${zhRecentDateFiltered.length}；本地库匹配后 海外 ${globalRecentMatched.length}、华语 ${zhRecentMatched.length}`,
+  );
 
   const recent = interleaveUnique(
     globalRecentMatched, zhRecentMatched, 1, 1, RECENT_LIMIT,
@@ -715,22 +708,19 @@ async function main() {
   );
 
   const isReleasedAnytime = (movie) =>
-    /^\\d{4}-\\d{2}-\\d{2}$/.test(movie.release_date) &&
+    /^\d{4}-\d{2}-\d{2}$/.test(movie.release_date) &&
     movie.release_date >= '1900-01-01' &&
     movie.release_date <= today;
 
-  const globalTopMatched = sortQualityEntries(intersectWithLocal(
-    globalTopRaw.filter(isReleasedAnytime)
-      .filter((movie) => !isChineseLanguage(movie.original_language)),
-    movies,
-    maxYear,
-  ));
-  const zhTopMatched = sortQualityEntries(intersectWithLocal(
-    zhTopRaw.filter(isReleasedAnytime)
-      .filter((movie) => isChineseLanguage(movie.original_language)),
-    movies,
-    maxYear,
-  ));
+  const globalTopDateFiltered = globalTopRaw.filter(isReleasedAnytime)
+    .filter((movie) => !isChineseLanguage(movie.original_language));
+  const zhTopDateFiltered = zhTopRaw.filter(isReleasedAnytime)
+    .filter((movie) => isChineseLanguage(movie.original_language));
+  const globalTopMatched = sortQualityEntries(intersectWithLocal(globalTopDateFiltered, movies));
+  const zhTopMatched = sortQualityEntries(intersectWithLocal(zhTopDateFiltered, movies));
+  console.log(
+    `  · 高分片候选诊断：TMDB 原始 ${globalTopRaw.length + zhTopRaw.length} 部；日期/语言筛选后 海外 ${globalTopDateFiltered.length}、华语 ${zhTopDateFiltered.length}；本地库匹配后 海外 ${globalTopMatched.length}、华语 ${zhTopMatched.length}`,
+  );
 
   const top = interleaveUnique(
     globalTopMatched, zhTopMatched, 1, 1, TOP_LIMIT,
