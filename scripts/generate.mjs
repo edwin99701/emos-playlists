@@ -26,7 +26,7 @@ const OUTPUT_DIR = process.env.OUTPUT_DIR
   : path.join(PROJECT_ROOT, 'dist');
 
 const CACHE_KEY_PREFIX = 'emos_cat_v1';
-const PLAYLIST_COVER = 'https://github.com/edwin99701.png';
+const PLAYLIST_COVER = 'https://image.tmdb.org/t/p/w500/q6y0Go1tsGEsmtFryDOJo3dEmqu.jpg';
 
 const RECENT_NAME = '近几年新片';
 const RECENT_MIN_YEAR = 2023;
