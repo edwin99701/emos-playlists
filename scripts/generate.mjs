@@ -502,17 +502,6 @@ async function main() {
   await writePlaylist('recent.json', buildPlaylist(RECENT_NAME, recent, updatedAt, 'movie'));
   await writePlaylist('top.json', buildPlaylist(TOP_NAME, top, updatedAt, 'movie'));
 
-  // 分批诊断片单：用同一批正式候选影片逐步增加数量，定位触发 EMOS 500 的记录或数量阈值。
-  const diagnosticSizes = [1, 2, 10, 50, 100, 200];
-  for (const size of diagnosticSizes) {
-    const entries = recent.slice(0, size);
-    if (entries.length === 0) continue;
-    await writePlaylist(
-      `diagnostic-${size}.json`,
-      buildPlaylist(`动态诊断（前${entries.length}条）`, entries, updatedAt, 'movie'),
-    );
-  }
-
   console.log('');
   console.log('== 汇总 ==');
   console.log(`  分块数：${chunks}`);
