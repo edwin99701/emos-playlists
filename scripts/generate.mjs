@@ -27,7 +27,7 @@ const OUTPUT_DIR = process.env.OUTPUT_DIR
 const CACHE_KEY_PREFIX = 'emos_cat_v1';
 const PLAYLIST_COVER = 'https://edwin99701.github.io/emos-playlists/cover.jpg';
 
-const MIXED_NAME = '电影混合片单（近几年新片 + 高分电影）';
+const MIXED_NAME = '电影精选';
 const RECENT_MIN_YEAR = 2023;
 const RECENT_LIMIT = 2000;
 const TOP_LIMIT = 2000;
@@ -496,18 +496,21 @@ async function createCover(entries, apiKey) {
       .rotate(pos.angle, { background: { r: 0, g: 0, b: 0, alpha: 0 } })
       .png().toBuffer();
 
-    const shadowMeta = await sharp(shadowRotated).metadata();
-    const posterMeta = await sharp(posterRotated).metadata();
-    composites.push({
-      input: shadowRotated,
-      left: Math.round(pos.x + (pos.w - shadowMeta.width) / 2 + 7),
-      top: Math.round(pos.y + (pos.h - shadowMeta.height) / 2 + 9),
-    });
-    composites.push({
-      input: posterRotated,
-      left: Math.round(pos.x + (pos.w - posterMeta.width) / 2),
-      top: Math.round(pos.y + (pos.h - posterMeta.height) / 2),
-    });
+    // 裁剪超出画布的部分，避免 sharp composite 对负坐标报错。
+    const addLayer = async (input, offsetX = 0, offsetY = 0) => {
+      const meta = await sharp(input).metadata();
+      const x = Math.round(pos.x + (pos.w - meta.width) / 2 + offsetX);
+      const y = Math.round(pos.y + (pos.h - meta.height) / 2 + offsetY);
+      const left = Math.max(0, x), top = Math.max(0, y);
+      const right = Math.min(width, x + meta.width), bottom = Math.min(height, y + meta.height);
+      if (right <= left || bottom <= top) return;
+      const clipped = await sharp(input).extract({
+        left: left - x, top: top - y, width: right - left, height: bottom - top,
+      }).png().toBuffer();
+      composites.push({ input: clipped, left, top });
+    };
+    await addLayer(shadowRotated, 7, 9);
+    await addLayer(posterRotated);
   }
 
   const outputPath = path.join(OUTPUT_DIR, 'cover.jpg');
