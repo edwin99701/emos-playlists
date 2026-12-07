@@ -502,15 +502,15 @@ async function main() {
   await writePlaylist('recent.json', buildPlaylist(RECENT_NAME, recent, updatedAt, 'movie'));
   await writePlaylist('top.json', buildPlaylist(TOP_NAME, top, updatedAt, 'movie'));
 
-  // 单条诊断片单：用于区分 EMOS 保存失败是否与批量条目有关。
-  const diagnosticMovie = movies.get(278);
-  if (diagnosticMovie) {
+  // 分批诊断片单：用同一批正式候选影片逐步增加数量，定位触发 EMOS 500 的记录或数量阈值。
+  const diagnosticSizes = [1, 2, 10, 50, 100, 200];
+  for (const size of diagnosticSizes) {
+    const entries = recent.slice(0, size);
+    if (entries.length === 0) continue;
     await writePlaylist(
-      'diagnostic.json',
-      buildPlaylist('动态抓取诊断（单条）', [diagnosticMovie], updatedAt, 'movie'),
+      `diagnostic-${size}.json`,
+      buildPlaylist(`动态诊断（前${entries.length}条）`, entries, updatedAt, 'movie'),
     );
-  } else {
-    console.warn('  ! 本地库中没有 TMDB ID 278，跳过单条诊断片单');
   }
 
   console.log('');
