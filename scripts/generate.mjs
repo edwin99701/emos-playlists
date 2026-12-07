@@ -28,17 +28,26 @@ const CACHE_KEY_PREFIX = 'emos_cat_v1';
 const PLAYLIST_COVER = 'https://edwin99701.github.io/emos-playlists/cover.jpg';
 
 const MIXED_NAME = '电影精选';
-const RECENT_MIN_YEAR = 2023;
-const RECENT_LIMIT = 2000;
-const TOP_LIMIT = 2000;
-const MIXED_LIMIT = 4000; // 单地址混合片单目标上限
-const TOP_GLOBAL_PAGES = 100;
-const TOP_ZH_PAGES = 60;
-const RECENT_ZH_PAGES = 60;
-const RECENT_GLOBAL_PAGES = 150;
+const NEW_MIN_DATE = '2022-01-01';
+const QUALITY_MIN_DATE = '2018-01-01';
+const QUALITY_MAX_DATE = '2021-12-31';
+const CLASSIC_MAX_DATE = '2017-12-31';
+
+const MIXED_LIMIT = 4000;
+const NEW_GLOBAL_PAGES = 150;
+const NEW_ZH_PAGES = 60;
+const QUALITY_GLOBAL_PAGES = 80;
+const QUALITY_ZH_PAGES = 40;
+const CLASSIC_GLOBAL_PAGES = 100;
+const CLASSIC_ZH_PAGES = 60;
 
 const SORT_MIN = 1;
 const SORT_MAX = 100;
+const SORT_BANDS = {
+  new_release: { min: 1, max: 60 },
+  recent_quality: { min: 61, max: 85 },
+  classic: { min: 86, max: 100 },
+};
 
 const TMDB_BASE = 'https://api.themoviedb.org/3';
 const REQUEST_TIMEOUT_MS = 30_000;
@@ -125,6 +134,38 @@ function interleaveUnique(listA, listB, ratioA, ratioB, limit) {
   while (result.length < limit && (i < listA.length || j < listB.length)) {
     pushNext(listA, () => i, (v) => { i = v; }, ratioA);
     pushNext(listB, () => j, (v) => { j = v; }, ratioB);
+  }
+
+  return result;
+}
+
+/** 按权重交替多个梯队，并按 TMDB ID 全局去重。 */
+function interleaveWeightedUnique(lists, weights, limit) {
+  const result = [];
+  const seen = new Set();
+  const indexes = lists.map(() => 0);
+
+  while (result.length < limit) {
+    let progressed = false;
+
+    for (let listIndex = 0; listIndex < lists.length; listIndex += 1) {
+      let added = 0;
+      while (
+        added < weights[listIndex] &&
+        indexes[listIndex] < lists[listIndex].length &&
+        result.length < limit
+      ) {
+        const item = lists[listIndex][indexes[listIndex]];
+        indexes[listIndex] += 1;
+        if (seen.has(item.tmdb_id)) continue;
+        seen.add(item.tmdb_id);
+        result.push(item);
+        added += 1;
+        progressed = true;
+      }
+    }
+
+    if (!progressed) break;
   }
 
   return result;
@@ -328,7 +369,12 @@ async function fetchTmdbList(apiKey, pathname, params, maxPages, labelPrefix) {
       list.push({
         id,
         release_date: typeof item.release_date === 'string' ? item.release_date : '',
-        title: typeof (item.title ?? item.name) === 'string' ? (item.title ?? item.name) : '',
+        title: typeof item.title === 'string' ? item.title : '',
+        original_title: typeof item.original_title === 'string' ? item.original_title : '',
+        original_language: typeof item.original_language === 'string' ? item.original_language : '',
+        vote_average: Number.isFinite(Number(item.vote_average)) ? Number(item.vote_average) : 0,
+        vote_count: Number.isFinite(Number(item.vote_count)) ? Number(item.vote_count) : 0,
+        popularity: Number.isFinite(Number(item.popularity)) ? Number(item.popularity) : 0,
       });
     }
 
@@ -343,42 +389,129 @@ async function fetchTmdbList(apiKey, pathname, params, maxPages, labelPrefix) {
   return list;
 }
 
-/** 与本地 D1 电影库取交集 */
+function isChineseLanguage(language) {
+  return ['zh', 'cn'].includes(String(language || '').toLowerCase());
+}
+
+function isChineseReadableTitle(value) {
+  return typeof value === 'string' &&
+    /\p{Script=Han}/u.test(value) &&
+    !/[\u3040-\u30ff\uac00-\ud7af]/u.test(value);
+}
+
+function isEnglishReadableTitle(value) {
+  return typeof value === 'string' &&
+    /\p{Script=Latin}/u.test(value) &&
+    !/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Arabic}\p{Script=Cyrillic}]/u.test(value);
+}
+
+/** 中文译名优先；没有中文译名时回退到英文片名，过滤难以辨认的原文文本。 */
+function resolveDisplayTitle(item, local) {
+  const tmdbTitle = String(item.title || '').trim();
+  const originalTitle = String(item.original_title || '').trim();
+  const localTitle = String(local.title || '').trim();
+
+  const chineseCandidates = [];
+  if (isChineseLanguage(item.original_language)) {
+    chineseCandidates.push(tmdbTitle, originalTitle, localTitle);
+  } else {
+    if (tmdbTitle && tmdbTitle !== originalTitle) chineseCandidates.push(tmdbTitle);
+    if (localTitle && localTitle !== originalTitle) chineseCandidates.push(localTitle);
+  }
+
+  const chineseTitle = chineseCandidates.find(isChineseReadableTitle);
+  if (chineseTitle) return chineseTitle;
+
+  const englishCandidates = [];
+  if (String(item.original_language || '').toLowerCase() === 'en') {
+    englishCandidates.push(originalTitle, tmdbTitle);
+  }
+  englishCandidates.push(localTitle);
+  return englishCandidates.find(isEnglishReadableTitle) || '';
+}
+
+/** 与本地 D1 电影库取交集，并携带上映、评分、热度字段供后续排序。 */
 function intersectWithLocal(tmdbList, localMovies) {
   const matched = [];
   for (const item of tmdbList) {
     const local = localMovies.get(item.id);
     if (!local) continue;
+
+    const title = resolveDisplayTitle(item, local);
+    if (!title) continue;
+
     matched.push({
       tmdb_id: local.tmdb_id,
-      title: local.title || item.title,
+      title,
       year: local.year,
+      release_date: item.release_date,
+      original_language: item.original_language,
+      vote_average: item.vote_average,
+      vote_count: item.vote_count,
+      popularity: item.popularity,
     });
   }
   return matched;
 }
 
+function sortRecentEntries(entries) {
+  return [...entries].sort((a, b) =>
+    b.release_date.localeCompare(a.release_date) ||
+    b.popularity - a.popularity ||
+    b.vote_count - a.vote_count
+  );
+}
+
+function sortQualityEntries(entries) {
+  return [...entries].sort((a, b) =>
+    b.vote_average - a.vote_average ||
+    b.vote_count - a.vote_count ||
+    b.popularity - a.popularity ||
+    b.release_date.localeCompare(a.release_date)
+  );
+}
+
+function filterTheatricalReleased(list, minDate, maxDate) {
+  return list.filter((movie) =>
+    /^\d{4}-\d{2}-\d{2}$/.test(movie.release_date) &&
+    movie.release_date >= minDate &&
+    movie.release_date <= maxDate
+  );
+}
 // ---------------------------------------------------------------------------
 // 片单组装（已预留 tmdbType 参数，后续支持 'tv' 剧集）
 // ---------------------------------------------------------------------------
 
-function sortValue(index, total) {
-  if (total <= 1) return SORT_MIN;
-  const raw = SORT_MIN + (index * (SORT_MAX - SORT_MIN)) / (total - 1);
-  return Math.min(SORT_MAX, Math.max(SORT_MIN, Math.round(raw)));
+function sortValue(index, total, min = SORT_MIN, max = SORT_MAX) {
+  if (total <= 1) return min;
+  const raw = min + (index * (max - min)) / (total - 1);
+  return Math.min(max, Math.max(min, Math.round(raw)));
 }
 
 function buildPlaylist(name, entries, updatedAt, tmdbType = 'movie') {
+  const tierTotals = new Map();
+  for (const entry of entries) {
+    const tier = SORT_BANDS[entry.tier] ? entry.tier : 'new_release';
+    tierTotals.set(tier, (tierTotals.get(tier) || 0) + 1);
+  }
+
+  const tierIndexes = new Map();
   return {
     name,
     cover: PLAYLIST_COVER,
     updated_at: updatedAt,
-    videos: entries.map((entry, index) => ({
-      tmdb_id: entry.tmdb_id,
-      tmdb_type: tmdbType,
-      title: entry.title,
-      sort: sortValue(index, entries.length),
-    })),
+    videos: entries.map((entry) => {
+      const tier = SORT_BANDS[entry.tier] ? entry.tier : 'new_release';
+      const band = SORT_BANDS[tier];
+      const index = tierIndexes.get(tier) || 0;
+      tierIndexes.set(tier, index + 1);
+      return {
+        tmdb_id: entry.tmdb_id,
+        tmdb_type: tmdbType,
+        title: entry.title,
+        sort: sortValue(index, tierTotals.get(tier), band.min, band.max),
+      };
+    }),
   };
 }
 
@@ -560,61 +693,114 @@ async function main() {
   console.log('== 1/4 读取 D1 电影库 ==');
   const { movies, chunks } = await collectMovies(config);
 
-  console.log('== 2/4 生成「近几年新片」（混入华语新片） ==');
+  console.log('== 2/4 生成「近年院线新片」（2022年至今） ==');
   const today = new Intl.DateTimeFormat('sv-SE', {
     timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
   }).format(new Date());
-  const earliest = `${RECENT_MIN_YEAR}-01-01`;
-  const recentParams = {
-    'primary_release_date.gte': earliest,
+  const theatrical = { with_release_type: '3|2' };
+
+  const newDateParams = {
+    ...theatrical,
+    'primary_release_date.gte': NEW_MIN_DATE,
     'primary_release_date.lte': today,
-    sort_by: 'popularity.desc',
+    sort_by: 'primary_release_date.desc',
   };
-  const zhRecentRaw = await fetchTmdbList(
-    config.tmdbApiKey, '/discover/movie',
-    { ...recentParams, with_original_language: 'zh|cn' },
-    RECENT_ZH_PAGES, 'TMDB 华语新片',
-  );
-  const globalRecentRaw = await fetchTmdbList(
-    config.tmdbApiKey, '/discover/movie',
-    recentParams, RECENT_GLOBAL_PAGES, 'TMDB 全球新片',
-  );
-  // 二次校验实际上映日期，不再仅凭本地 ProductionYear 判断。
-  const isReleasedRecent = (movie) =>
-    /^\d{4}-\d{2}-\d{2}$/.test(movie.release_date) &&
-    movie.release_date >= earliest && movie.release_date <= today;
-  const zhRecentMatched = intersectWithLocal(zhRecentRaw.filter(isReleasedRecent), movies);
-  const allRecent = intersectWithLocal(globalRecentRaw.filter(isReleasedRecent), movies);
-  // 每 1 部华语新片 + 2 部全局新片交替混排，自动去重。
-  const recent = interleaveUnique(zhRecentMatched, allRecent, 1, 2, RECENT_LIMIT);
-  console.log(`  · 命中华语新片 ${zhRecentMatched.length} 部，全球新片 ${allRecent.length} 部，混排后输出 ${recent.length} 部`);
+  const [zhNewRaw, globalNewRaw] = await Promise.all([
+    fetchTmdbList(
+      config.tmdbApiKey, '/discover/movie',
+      { ...newDateParams, with_original_language: 'zh|cn' },
+      NEW_ZH_PAGES, 'TMDB 华语院线新片',
+    ),
+    fetchTmdbList(
+      config.tmdbApiKey, '/discover/movie',
+      newDateParams,
+      NEW_GLOBAL_PAGES, 'TMDB 全球院线新片',
+    ),
+  ]);
 
-  console.log('== 3/4 生成「高分电影」（混入华语高分） ==');
-  const globalTopRaw = await fetchTmdbList(
-    config.tmdbApiKey,
-    '/movie/top_rated',
-    {},
-    TOP_GLOBAL_PAGES,
-    'TMDB 全球高分',
-  );
-  const zhTopRaw = await fetchTmdbList(
-    config.tmdbApiKey,
-    '/discover/movie',
-    {
-      with_original_language: 'zh|cn',
-      sort_by: 'vote_average.desc',
-      'vote_count.gte': 50,
-    },
-    TOP_ZH_PAGES,
-    'TMDB 华语高分',
-  );
+  const zhNewMatched = sortRecentEntries(intersectWithLocal(
+    filterTheatricalReleased(zhNewRaw, NEW_MIN_DATE, today)
+      .filter((movie) => isChineseLanguage(movie.original_language)),
+    movies,
+  ));
+  const globalNewMatched = sortRecentEntries(intersectWithLocal(
+    filterTheatricalReleased(globalNewRaw, NEW_MIN_DATE, today)
+      .filter((movie) => !isChineseLanguage(movie.original_language)),
+    movies,
+  ));
+  const newTier = interleaveUnique(globalNewMatched, zhNewMatched, 1, 1, MIXED_LIMIT)
+    .map((entry) => ({ ...entry, tier: 'new_release' }));
+  console.log(`  · 院线新片：海外 ${globalNewMatched.length} 部，华语 ${zhNewMatched.length} 部，混排 ${newTier.length} 部`);
 
-  const globalTopMatched = intersectWithLocal(globalTopRaw, movies);
-  const zhTopMatched = intersectWithLocal(zhTopRaw, movies);
+  console.log('== 3/4 生成近年口碑佳作与经典高分电影 ==');
+  const qualityParams = {
+    ...theatrical,
+    'primary_release_date.gte': QUALITY_MIN_DATE,
+    'primary_release_date.lte': QUALITY_MAX_DATE,
+    'vote_average.gte': 7.0,
+    sort_by: 'vote_average.desc',
+  };
+  const classicParams = {
+    ...theatrical,
+    'primary_release_date.gte': '1900-01-01',
+    'primary_release_date.lte': CLASSIC_MAX_DATE,
+    'vote_average.gte': 7.5,
+    sort_by: 'vote_average.desc',
+  };
 
-  // 每 2 部全球高分 + 1 部华语高分交替混排
-  const top = interleaveUnique(globalTopMatched, zhTopMatched, 2, 1, TOP_LIMIT);
-  console.log(`  · 命中全球高分 ${globalTopMatched.length} 部，华语高分 ${zhTopMatched.length} 部，混排后输出 ${top.length} 部`);
+  const [
+    globalQualityRaw, zhQualityRaw,
+    globalClassicRaw, zhClassicRaw,
+  ] = await Promise.all([
+    fetchTmdbList(
+      config.tmdbApiKey, '/discover/movie',
+      { ...qualityParams, 'vote_count.gte': 300 },
+      QUALITY_GLOBAL_PAGES, 'TMDB 海外近年口碑片',
+    ),
+    fetchTmdbList(
+      config.tmdbApiKey, '/discover/movie',
+      { ...qualityParams, with_original_language: 'zh|cn', 'vote_count.gte': 100 },
+      QUALITY_ZH_PAGES, 'TMDB 华语近年口碑片',
+    ),
+    fetchTmdbList(
+      config.tmdbApiKey, '/discover/movie',
+      { ...classicParams, 'vote_count.gte': 1000 },
+      CLASSIC_GLOBAL_PAGES, 'TMDB 海外经典高分',
+    ),
+    fetchTmdbList(
+      config.tmdbApiKey, '/discover/movie',
+      { ...classicParams, with_original_language: 'zh|cn', 'vote_count.gte': 200 },
+      CLASSIC_ZH_PAGES, 'TMDB 华语经典高分',
+    ),
+  ]);
+
+  const qualityDateFilteredGlobal = filterTheatricalReleased(
+    globalQualityRaw, QUALITY_MIN_DATE, QUALITY_MAX_DATE,
+  ).filter((movie) => !isChineseLanguage(movie.original_language));
+  const qualityDateFilteredZh = filterTheatricalReleased(
+    zhQualityRaw, QUALITY_MIN_DATE, QUALITY_MAX_DATE,
+  ).filter((movie) => isChineseLanguage(movie.original_language));
+  const classicDateFilteredGlobal = filterTheatricalReleased(
+    globalClassicRaw, '1900-01-01', CLASSIC_MAX_DATE,
+  ).filter((movie) => !isChineseLanguage(movie.original_language));
+  const classicDateFilteredZh = filterTheatricalReleased(
+    zhClassicRaw, '1900-01-01', CLASSIC_MAX_DATE,
+  ).filter((movie) => isChineseLanguage(movie.original_language));
+
+  const qualityGlobalMatched = sortQualityEntries(intersectWithLocal(qualityDateFilteredGlobal, movies));
+  const qualityZhMatched = sortQualityEntries(intersectWithLocal(qualityDateFilteredZh, movies));
+  const classicGlobalMatched = sortQualityEntries(intersectWithLocal(classicDateFilteredGlobal, movies));
+  const classicZhMatched = sortQualityEntries(intersectWithLocal(classicDateFilteredZh, movies));
+
+  const qualityTier = interleaveUnique(
+    qualityGlobalMatched, qualityZhMatched, 1, 1, MIXED_LIMIT,
+  ).map((entry) => ({ ...entry, tier: 'recent_quality' }));
+  const classicTier = interleaveUnique(
+    classicGlobalMatched, classicZhMatched, 1, 1, MIXED_LIMIT,
+  ).map((entry) => ({ ...entry, tier: 'classic' }));
+
+  console.log(`  · 近年口碑片：海外 ${qualityGlobalMatched.length} 部，华语 ${qualityZhMatched.length} 部`);
+  console.log(`  · 经典高分片：海外 ${classicGlobalMatched.length} 部，华语 ${classicZhMatched.length} 部`);
 
   console.log('== 4/4 写入产物 ==');
   const updatedAtParts = Object.fromEntries(
@@ -633,9 +819,15 @@ async function main() {
     `${updatedAtParts.year}-${updatedAtParts.month}-${updatedAtParts.day} ` +
     `${updatedAtParts.hour}:${updatedAtParts.minute}:${updatedAtParts.second}`;
   await mkdir(OUTPUT_DIR, { recursive: true });
-  // 将近几年已上映新片与全球/华语高分电影合并，按 1:1 交替混排并按 TMDB ID 去重。
-  const mixed = interleaveUnique(recent, top, 1, 1, MIXED_LIMIT);
-  console.log(`  · 合并新片 ${recent.length} 部 + 高分电影 ${top.length} 部，去重混排后输出 ${mixed.length} 部`);
+  // 按 60% 新片、25% 近年口碑片、15% 经典高分片混排；各梯队内部海外/华语 1:1。
+  const mixed = interleaveWeightedUnique(
+    [newTier, qualityTier, classicTier],
+    [60, 25, 15],
+    MIXED_LIMIT,
+  );
+  console.log(
+    `  · 三梯队合并：新片 ${newTier.length} 部、近年口碑片 ${qualityTier.length} 部、经典高分片 ${classicTier.length} 部；去重后输出 ${mixed.length} 部`,
+  );
   await createCover(mixed, config.tmdbApiKey);
   await writePlaylist('recent.json', buildPlaylist(MIXED_NAME, mixed, updatedAt, 'movie'));
 
