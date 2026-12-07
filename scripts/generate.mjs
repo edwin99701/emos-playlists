@@ -483,10 +483,35 @@ async function main() {
   console.log(`  · 命中全球高分 ${globalTopMatched.length} 部，华语高分 ${zhTopMatched.length} 部，混排后输出 ${top.length} 部`);
 
   console.log('== 4/4 写入产物 ==');
-  const updatedAt = new Date().toISOString();
+  const updatedAtParts = Object.fromEntries(
+    new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Shanghai',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hourCycle: 'h23',
+    }).formatToParts(new Date()).map((part) => [part.type, part.value]),
+  );
+  const updatedAt =
+    `${updatedAtParts.year}-${updatedAtParts.month}-${updatedAtParts.day} ` +
+    `${updatedAtParts.hour}:${updatedAtParts.minute}:${updatedAtParts.second}`;
   await mkdir(OUTPUT_DIR, { recursive: true });
   await writePlaylist('recent.json', buildPlaylist(RECENT_NAME, recent, updatedAt, 'movie'));
   await writePlaylist('top.json', buildPlaylist(TOP_NAME, top, updatedAt, 'movie'));
+
+  // 单条诊断片单：用于区分 EMOS 保存失败是否与批量条目有关。
+  const diagnosticMovie = movies.get(278);
+  if (diagnosticMovie) {
+    await writePlaylist(
+      'diagnostic.json',
+      buildPlaylist('动态抓取诊断（单条）', [diagnosticMovie], updatedAt, 'movie'),
+    );
+  } else {
+    console.warn('  ! 本地库中没有 TMDB ID 278，跳过单条诊断片单');
+  }
 
   console.log('');
   console.log('== 汇总 ==');
