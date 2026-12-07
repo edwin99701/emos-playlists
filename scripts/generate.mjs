@@ -349,7 +349,7 @@ function sortValue(index, total) {
 function buildPlaylist(name, entries, updatedAt) {
   return {
     name,
-    cover: '',
+    cover: 'https://github.com/edwin99701.png',
     updated_at: updatedAt,
     videos: entries.map((entry, index) => ({
       tmdb_id: entry.tmdb_id,
