@@ -44,7 +44,7 @@ const TV_CATEGORIES = [
     slug: 'chinese-tv',
     name: '国产剧集',
     subtitle: 'CHINESE TV SERIES',
-    countries: ['CN'],
+    countries: ['CN', 'HK', 'TW'],
     popularVoteCount: 5,
     topVoteCount: 15,
   },
@@ -578,99 +578,132 @@ async function createCover(entries, apiKey, {
 
   const posters = posterResults.filter(Boolean);
   if (posters.length < 4) {
-    console.warn(`  ! ${playlistName} 仅取得 ${posters.length} 张真实海报，仍生成分类封面，不中断其他片单`);
+    console.warn('  ! ' + playlistName + ' 仅取得 ' + posters.length + ' 张真实海报，仍生成分类封面');
   }
 
-  const width = 1729;
-  const height = 910;
+  // Emby 横版封面：严格 16:9，左侧留白放标题，右侧为无边框倾斜海报墙。
+  const width = 1920;
+  const height = 1080;
+  const palettes = {
+    '华语电影': ['#16070d', '#3a101c', '#080407', '#e8b56d'],
+    '外语电影': ['#07101f', '#18304d', '#050912', '#70c5ed'],
+    '国产剧集': ['#071b19', '#17483f', '#040d0c', '#72d1b2'],
+    '欧美剧集': ['#100d1b', '#382342', '#07050c', '#bda0f2'],
+    '日韩剧集': ['#160b1d', '#442039', '#08050c', '#f09bc0'],
+  };
+  const [bgStart, bgMid, bgEnd, accent] = palettes[playlistName]
+    || ['#101522', '#26344a', '#070a11', '#75c9d8'];
+
   const backgroundSvg = Buffer.from(
-    '<svg width="1729" height="910" xmlns="http://www.w3.org/2000/svg">' +
+    '<svg width="' + width + '" height="' + height + '" xmlns="http://www.w3.org/2000/svg">' +
     '<defs>' +
     '<linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">' +
-    '<stop offset="0" stop-color="#b99a6a"/><stop offset=".55" stop-color="#d1b887"/><stop offset="1" stop-color="#8f7048"/>' +
+    '<stop offset="0" stop-color="' + bgStart + '"/>' +
+    '<stop offset=".58" stop-color="' + bgMid + '"/>' +
+    '<stop offset="1" stop-color="' + bgEnd + '"/>' +
     '</linearGradient>' +
-    '<radialGradient id="light" cx=".18" cy=".48" r=".72">' +
-    '<stop offset="0" stop-color="#f2dfb8" stop-opacity=".62"/><stop offset="1" stop-color="#f2dfb8" stop-opacity="0"/>' +
+    '<linearGradient id="leftShade" x1="0" y1="0" x2="1" y2="0">' +
+    '<stop offset="0" stop-color="' + bgEnd + '" stop-opacity=".48"/>' +
+    '<stop offset=".52" stop-color="' + bgStart + '" stop-opacity=".18"/>' +
+    '<stop offset=".78" stop-color="' + bgStart + '" stop-opacity="0"/>' +
+    '</linearGradient>' +
+    '<radialGradient id="glow" cx=".19" cy=".48" r=".72">' +
+    '<stop offset="0" stop-color="' + accent + '" stop-opacity=".18"/>' +
+    '<stop offset="1" stop-color="' + accent + '" stop-opacity="0"/>' +
     '</radialGradient>' +
     '</defs>' +
-    '<rect width="1729" height="910" fill="url(#bg)"/>' +
-    '<rect width="1729" height="910" fill="url(#light)"/>' +
-    '<path d="M610 0 L920 0 L650 910 L340 910 Z" fill="#fff" opacity=".035"/>' +
-    '<path d="M0 760 Q380 650 760 910 L0 910 Z" fill="#6c5031" opacity=".08"/>' +
-    '<text x="82" y="390" fill="#fffaf0" font-family="Noto Sans CJK SC, sans-serif" font-size="104" font-weight="700" letter-spacing="2">' + escapeXml(playlistName) + '</text>' +
-    '<rect x="86" y="448" width="9" height="43" rx="2" fill="#9be36f"/>' +
-    '<text x="126" y="486" fill="#f7f0df" font-family="Arial, sans-serif" font-size="34" font-weight="300" letter-spacing="8">' + escapeXml(subtitle) + '</text>' +
-    '<text x="87" y="552" fill="#fff7e6" opacity=".72" font-family="Arial, sans-serif" font-size="18" letter-spacing="4">POPULAR  ·  TOP RATED  ·  CURATED FOR YOU</text>' +
+    '<rect width="' + width + '" height="' + height + '" fill="url(#bg)"/>' +
+    '<rect width="' + width + '" height="' + height + '" fill="url(#leftShade)"/>' +
+    '<rect width="' + width + '" height="' + height + '" fill="url(#glow)"/>' +
+    '<path d="M0 875 C270 760 470 835 770 1080" fill="none" stroke="' + accent + '" stroke-opacity=".10" stroke-width="2"/>' +
+    '<path d="M0 0 L530 0 L0 310 Z" fill="#fff" opacity=".018"/>' +
+    '<rect x="108" y="420" width="8" height="78" rx="4" fill="' + accent + '"/>' +
+    '<text x="148" y="492" fill="#f7f8fb" font-family="Noto Sans CJK SC, sans-serif" font-size="108" font-weight="800" letter-spacing="2">' + escapeXml(playlistName) + '</text>' +
+    '<text x="150" y="578" fill="' + accent + '" font-family="Arial, sans-serif" font-size="30" font-weight="600" letter-spacing="9">' + escapeXml(subtitle) + '</text>' +
+    '<path d="M150 638 H565" stroke="#fff" stroke-opacity=".22" stroke-width="2"/>' +
+    '<text x="150" y="692" fill="#e8edf5" fill-opacity=".68" font-family="Arial, sans-serif" font-size="18" letter-spacing="4">POPULAR  ·  TOP RATED  ·  CURATED FOR YOU</text>' +
     '</svg>',
   );
 
-  const canvas = sharp({ create: { width, height, channels: 4, background: '#b99a6a' } });
+  const canvas = sharp({
+    create: { width, height, channels: 4, background: bgEnd },
+  });
   const composites = [{ input: backgroundSvg, left: 0, top: 0 }];
 
+  // 4 列错位排布；首尾与上下边缘自然溢出，避免规则九宫格的拼贴感。
   const positions = [
-    { x: 670, y: 210, w: 245, h: 368, angle: 9 },
-    { x: 875, y: -35, w: 225, h: 338, angle: -8 },
-    { x: 1095, y: 180, w: 235, h: 353, angle: 8 },
-    { x: 1360, y: -45, w: 220, h: 330, angle: 12 },
-    { x: 865, y: 585, w: 215, h: 323, angle: -8 },
-    { x: 1110, y: 585, w: 225, h: 338, angle: 7 },
-    { x: 1435, y: 500, w: 220, h: 330, angle: -9 },
-    { x: 1540, y: 140, w: 205, h: 308, angle: 8 },
+    { x: 820, y: -125, w: 270, h: 405, angle: -8 },
+    { x: 1070, y: 45, w: 260, h: 390, angle: 7 },
+    { x: 1325, y: -95, w: 275, h: 412, angle: -6 },
+    { x: 1595, y: 35, w: 285, h: 428, angle: 8 },
+    { x: 850, y: 665, w: 270, h: 405, angle: 7 },
+    { x: 1105, y: 600, w: 280, h: 420, angle: -7 },
+    { x: 1380, y: 690, w: 270, h: 405, angle: 6 },
+    { x: 1645, y: 610, w: 300, h: 450, angle: -8 },
   ];
 
-  for (let i = 0; i < posters.length; i += 1) {
+  for (let i = 0; i < posters.length && i < positions.length; i += 1) {
     const pos = positions[i];
-    const poster = await sharp(posters[i].buffer)
-      .resize(pos.w - 12, pos.h - 12, { fit: 'cover', position: 'attention' })
+    const resized = await sharp(posters[i].buffer)
+      .resize(pos.w, pos.h, { fit: 'cover', position: 'attention' })
       .png()
       .toBuffer();
 
-    const frameSvg = Buffer.from(
+    // 只裁切海报自身圆角，不添加白边、相框或描边。
+    const maskSvg = Buffer.from(
       '<svg width="' + pos.w + '" height="' + pos.h + '" xmlns="http://www.w3.org/2000/svg">' +
-      '<rect x="1" y="1" width="' + (pos.w - 2) + '" height="' + (pos.h - 2) + '" rx="17" fill="#fffaf0"/>' +
+      '<rect width="' + pos.w + '" height="' + pos.h + '" rx="12" fill="#fff"/>' +
       '</svg>',
     );
-    const posterLayer = await sharp({
-      create: { width: pos.w, height: pos.h, channels: 4, background: '#fffaf0' },
-    }).composite([
-      { input: frameSvg, left: 0, top: 0 },
-      { input: poster, left: 6, top: 6 },
-    ]).png().toBuffer();
+    const posterLayer = await sharp(resized)
+      .ensureAlpha()
+      .composite([{ input: maskSvg, blend: 'dest-in' }])
+      .png()
+      .toBuffer();
 
     const shadowSvg = Buffer.from(
       '<svg width="' + pos.w + '" height="' + pos.h + '" xmlns="http://www.w3.org/2000/svg">' +
-      '<rect x="8" y="8" width="' + (pos.w - 16) + '" height="' + (pos.h - 16) + '" rx="18" fill="#382817"/>' +
+      '<rect x="8" y="10" width="' + (pos.w - 16) + '" height="' + (pos.h - 20) + '" rx="14" fill="#000" fill-opacity=".72"/>' +
       '</svg>',
     );
-    const shadow = await sharp(shadowSvg).blur(18).png().toBuffer();
+    const shadow = await sharp(shadowSvg).blur(20).png().toBuffer();
     const shadowRotated = await sharp(shadow)
       .rotate(pos.angle, { background: { r: 0, g: 0, b: 0, alpha: 0 } })
-      .png().toBuffer();
+      .png()
+      .toBuffer();
     const posterRotated = await sharp(posterLayer)
       .rotate(pos.angle, { background: { r: 0, g: 0, b: 0, alpha: 0 } })
-      .png().toBuffer();
+      .png()
+      .toBuffer();
 
-    // 裁剪超出画布的部分，避免 sharp composite 对负坐标报错。
+    // 将旋转后超出画布的部分裁切到画布范围内，避免负坐标合成错误。
     const addLayer = async (input, offsetX = 0, offsetY = 0) => {
       const meta = await sharp(input).metadata();
       const x = Math.round(pos.x + (pos.w - meta.width) / 2 + offsetX);
       const y = Math.round(pos.y + (pos.h - meta.height) / 2 + offsetY);
-      const left = Math.max(0, x), top = Math.max(0, y);
-      const right = Math.min(width, x + meta.width), bottom = Math.min(height, y + meta.height);
+      const left = Math.max(0, x);
+      const top = Math.max(0, y);
+      const right = Math.min(width, x + meta.width);
+      const bottom = Math.min(height, y + meta.height);
       if (right <= left || bottom <= top) return;
+
       const clipped = await sharp(input).extract({
-        left: left - x, top: top - y, width: right - left, height: bottom - top,
+        left: left - x,
+        top: top - y,
+        width: right - left,
+        height: bottom - top,
       }).png().toBuffer();
       composites.push({ input: clipped, left, top });
     };
-    await addLayer(shadowRotated, 7, 9);
+
+    await addLayer(shadowRotated, 8, 10);
     await addLayer(posterRotated);
   }
 
   const outputPath = path.join(OUTPUT_DIR, coverFile);
   await mkdir(path.dirname(outputPath), { recursive: true });
-  await canvas.composite(composites).jpeg({ quality: 90, mozjpeg: true }).toFile(outputPath);
-  console.log('  ✓ ' + coverFile + '（使用 ' + posters.length + ' 张真实 TMDB ' + (mediaType === 'tv' ? '剧集' : '电影') + '海报）→ ' + outputPath);
+  await canvas.composite(composites).jpeg({ quality: 92, mozjpeg: true }).toFile(outputPath);
+  console.log('  ✓ ' + coverFile + '（使用 ' + posters.length + ' 张真实 TMDB ' + (mediaType === 'tv' ? '剧集' : '电影') + '海报，1920×1080）→ ' + outputPath);
 }
 
 async function writePlaylist(fileName, playlist) {
