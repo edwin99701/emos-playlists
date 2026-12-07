@@ -30,23 +30,23 @@ const COVER_BASE_URL = `${PAGES_BASE_URL}/covers`;
 
 const MIXED_NAME = '电影精选';
 const RECENT_MIN_YEAR = 2022;
-const MOVIE_CATEGORY_LIMIT = 2000;
+const MOVIE_CATEGORY_LIMIT = 4000;
 const RECENT_GLOBAL_PAGES = 150;
 const RECENT_ZH_PAGES = 60;
-const TOP_GLOBAL_PAGES = 100;
-const TOP_ZH_PAGES = 60;
+const TOP_GLOBAL_PAGES = 250;
+const TOP_ZH_PAGES = 100;
 
-const TV_POPULAR_PAGES = 40;
-const TV_TOP_PAGES = 30;
-const TV_LIMIT = 1000;
+const TV_POPULAR_PAGES = 120;
+const TV_TOP_PAGES = 100;
+const TV_LIMIT = 2000;
 const TV_CATEGORIES = [
   {
     slug: 'chinese-tv',
     name: '国产剧集',
     subtitle: 'CHINESE TV SERIES',
     countries: ['CN'],
-    popularVoteCount: 50,
-    topVoteCount: 100,
+    popularVoteCount: 5,
+    topVoteCount: 15,
   },
   {
     slug: 'western-tv',
@@ -58,16 +58,16 @@ const TV_CATEGORIES = [
       'CZ', 'GR', 'IS', 'LU', 'RO', 'HU', 'BG', 'HR', 'SI', 'SK',
       'EE', 'LV', 'LT',
     ],
-    popularVoteCount: 100,
-    topVoteCount: 150,
+    popularVoteCount: 30,
+    topVoteCount: 100,
   },
   {
     slug: 'japanese-korean-tv',
     name: '日韩剧集',
     subtitle: 'JAPANESE & KOREAN TV',
     countries: ['JP', 'KR'],
-    popularVoteCount: 50,
-    topVoteCount: 100,
+    popularVoteCount: 10,
+    topVoteCount: 30,
   },
 ];
 
@@ -407,7 +407,7 @@ async function fetchTmdbList(apiKey, pathname, params, maxPages, labelPrefix, me
 }
 
 function isChineseLanguage(language) {
-  return ['zh', 'cn'].includes(String(language || '').toLowerCase());
+  return ['zh', 'cn', 'yue'].includes(String(language || '').toLowerCase());
 }
 
 function hasAnyOriginCountry(item, countries) {
@@ -537,7 +537,7 @@ async function createCover(entries, apiKey, {
   coverFile = 'cover.jpg',
 } = {}) {
   const sharp = (await import('sharp')).default;
-  const sampleCount = 9;
+  const sampleCount = 8;
   const selected = [];
   const seen = new Set();
 
@@ -577,122 +577,102 @@ async function createCover(entries, apiKey, {
   }));
 
   const posters = posterResults.filter(Boolean);
-  if (posters.length < 9) {
-    console.warn(\`  ! \${playlistName} 只取得 \${posters.length}/9 张真实海报；不会用虚构图片填充\`);
-  }
-  if (posters.length === 0) {
-    throw new Error(\`\${playlistName} 没有取得真实 TMDB 海报，拒绝生成空白或虚构封面\`);
+  if (posters.length < 4) {
+    console.warn(`  ! ${playlistName} 仅取得 ${posters.length} 张真实海报，仍生成分类封面，不中断其他片单`);
   }
 
-  const width = 1920;
-  const height = 1080;
-  const palettes = {
-    '华语电影': ['#101c2d', '#183d52', '#0a101b', '#4fd1c5'],
-    '外语电影': ['#17182d', '#3a2854', '#10111d', '#b69cff'],
-    '国产剧集': ['#102923', '#245346', '#091713', '#7bd6a8'],
-    '欧美剧集': ['#241c19', '#583b2d', '#100e0d', '#e7a66d'],
-    '日韩剧集': ['#27182d', '#57304c', '#110d19', '#f09ac2'],
-  };
-  const [bgStart, bgMid, bgEnd, accent] = palettes[playlistName] || ['#151a26', '#293449', '#0b0e16', '#75c9d8'];
-
+  const width = 1729;
+  const height = 910;
   const backgroundSvg = Buffer.from(
-    '<svg width="' + width + '" height="' + height + '" xmlns="http://www.w3.org/2000/svg">' +
+    '<svg width="1729" height="910" xmlns="http://www.w3.org/2000/svg">' +
     '<defs>' +
     '<linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">' +
-    '<stop offset="0" stop-color="' + bgStart + '"/>' +
-    '<stop offset=".58" stop-color="' + bgMid + '"/>' +
-    '<stop offset="1" stop-color="' + bgEnd + '"/>' +
+    '<stop offset="0" stop-color="#b99a6a"/><stop offset=".55" stop-color="#d1b887"/><stop offset="1" stop-color="#8f7048"/>' +
     '</linearGradient>' +
-    '<radialGradient id="glow" cx=".18" cy=".48" r=".8">' +
-    '<stop offset="0" stop-color="' + accent + '" stop-opacity=".20"/>' +
-    '<stop offset="1" stop-color="' + accent + '" stop-opacity="0"/>' +
+    '<radialGradient id="light" cx=".18" cy=".48" r=".72">' +
+    '<stop offset="0" stop-color="#f2dfb8" stop-opacity=".62"/><stop offset="1" stop-color="#f2dfb8" stop-opacity="0"/>' +
     '</radialGradient>' +
     '</defs>' +
-    '<rect width="100%" height="100%" fill="url(#bg)"/>' +
-    '<rect width="100%" height="100%" fill="url(#glow)"/>' +
-    '<path d="M0 0H1920V1080H0Z" fill="none" stroke="#fff" stroke-opacity=".07" stroke-width="2"/>' +
-    '<path d="M0 870 C420 720 560 1110 1010 900" fill="none" stroke="#fff" stroke-opacity=".035" stroke-width="2"/>' +
-    '<rect x="116" y="430" width="8" height="76" rx="4" fill="' + accent + '"/>' +
-    '<text x="160" y="500" fill="#f7f8fb" font-family="Noto Sans CJK SC, sans-serif" font-size="112" font-weight="800" letter-spacing="1">' + escapeXml(playlistName) + '</text>' +
-    '<text x="160" y="570" fill="' + accent + '" font-family="Arial, sans-serif" font-size="30" font-weight="600" letter-spacing="12">' + escapeXml(subtitle) + '</text>' +
-    '<path d="M160 628H560" stroke="#fff" stroke-opacity=".24" stroke-width="2"/>' +
-    '<text x="160" y="684" fill="#e5e9f0" fill-opacity=".70" font-family="Arial, sans-serif" font-size="20" letter-spacing="5">CURATED FOR YOUR NEXT WATCH</text>' +
+    '<rect width="1729" height="910" fill="url(#bg)"/>' +
+    '<rect width="1729" height="910" fill="url(#light)"/>' +
+    '<path d="M610 0 L920 0 L650 910 L340 910 Z" fill="#fff" opacity=".035"/>' +
+    '<path d="M0 760 Q380 650 760 910 L0 910 Z" fill="#6c5031" opacity=".08"/>' +
+    '<text x="82" y="390" fill="#fffaf0" font-family="Noto Sans CJK SC, sans-serif" font-size="104" font-weight="700" letter-spacing="2">' + escapeXml(playlistName) + '</text>' +
+    '<rect x="86" y="448" width="9" height="43" rx="2" fill="#9be36f"/>' +
+    '<text x="126" y="486" fill="#f7f0df" font-family="Arial, sans-serif" font-size="34" font-weight="300" letter-spacing="8">' + escapeXml(subtitle) + '</text>' +
+    '<text x="87" y="552" fill="#fff7e6" opacity=".72" font-family="Arial, sans-serif" font-size="18" letter-spacing="4">POPULAR  ·  TOP RATED  ·  CURATED FOR YOU</text>' +
     '</svg>',
   );
 
-  const canvas = sharp({ create: { width, height, channels: 4, background: bgEnd } });
+  const canvas = sharp({ create: { width, height, channels: 4, background: '#b99a6a' } });
   const composites = [{ input: backgroundSvg, left: 0, top: 0 }];
 
-  // 右侧 3×3 海报墙先在独立画布中排齐，再整体旋转，保持墙面秩序。
-  const posterWidth = 204;
-  const posterHeight = 306;
-  const gap = 22;
-  const gridWidth = posterWidth * 3 + gap * 2;
-  const gridHeight = posterHeight * 3 + gap * 2;
-  const grid = sharp({
-    create: { width: gridWidth, height: gridHeight, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } },
-  });
-  const gridLayers = [];
+  const positions = [
+    { x: 670, y: 210, w: 245, h: 368, angle: 9 },
+    { x: 875, y: -35, w: 225, h: 338, angle: -8 },
+    { x: 1095, y: 180, w: 235, h: 353, angle: 8 },
+    { x: 1360, y: -45, w: 220, h: 330, angle: 12 },
+    { x: 865, y: 585, w: 215, h: 323, angle: -8 },
+    { x: 1110, y: 585, w: 225, h: 338, angle: 7 },
+    { x: 1435, y: 500, w: 220, h: 330, angle: -9 },
+    { x: 1540, y: 140, w: 205, h: 308, angle: 8 },
+  ];
 
   for (let i = 0; i < posters.length; i += 1) {
-    const col = i % 3;
-    const row = Math.floor(i / 3);
-    const left = col * (posterWidth + gap);
-    const top = row * (posterHeight + gap);
-
-    const resized = await sharp(posters[i].buffer)
-      .resize(posterWidth, posterHeight, { fit: 'cover', position: 'attention' })
+    const pos = positions[i];
+    const poster = await sharp(posters[i].buffer)
+      .resize(pos.w - 12, pos.h - 12, { fit: 'cover', position: 'attention' })
       .png()
       .toBuffer();
+
+    const frameSvg = Buffer.from(
+      '<svg width="' + pos.w + '" height="' + pos.h + '" xmlns="http://www.w3.org/2000/svg">' +
+      '<rect x="1" y="1" width="' + (pos.w - 2) + '" height="' + (pos.h - 2) + '" rx="17" fill="#fffaf0"/>' +
+      '</svg>',
+    );
+    const posterLayer = await sharp({
+      create: { width: pos.w, height: pos.h, channels: 4, background: '#fffaf0' },
+    }).composite([
+      { input: frameSvg, left: 0, top: 0 },
+      { input: poster, left: 6, top: 6 },
+    ]).png().toBuffer();
 
     const shadowSvg = Buffer.from(
-      '<svg width="' + posterWidth + '" height="' + posterHeight + '" xmlns="http://www.w3.org/2000/svg">' +
-      '<rect x="5" y="5" width="' + (posterWidth - 10) + '" height="' + (posterHeight - 10) + '" rx="16" fill="#000" fill-opacity=".62"/>' +
+      '<svg width="' + pos.w + '" height="' + pos.h + '" xmlns="http://www.w3.org/2000/svg">' +
+      '<rect x="8" y="8" width="' + (pos.w - 16) + '" height="' + (pos.h - 16) + '" rx="18" fill="#382817"/>' +
       '</svg>',
     );
-    const shadow = await sharp(shadowSvg).blur(12).png().toBuffer();
-    const maskSvg = Buffer.from(
-      '<svg width="' + posterWidth + '" height="' + posterHeight + '" xmlns="http://www.w3.org/2000/svg">' +
-      '<rect width="' + posterWidth + '" height="' + posterHeight + '" rx="15" fill="#fff"/>' +
-      '</svg>',
-    );
-    const roundedPoster = await sharp(resized)
-      .composite([{ input: maskSvg, blend: 'dest-in' }])
-      .png()
-      .toBuffer();
+    const shadow = await sharp(shadowSvg).blur(18).png().toBuffer();
+    const shadowRotated = await sharp(shadow)
+      .rotate(pos.angle, { background: { r: 0, g: 0, b: 0, alpha: 0 } })
+      .png().toBuffer();
+    const posterRotated = await sharp(posterLayer)
+      .rotate(pos.angle, { background: { r: 0, g: 0, b: 0, alpha: 0 } })
+      .png().toBuffer();
 
-    gridLayers.push({ input: shadow, left: left + 4, top: top + 7 });
-    gridLayers.push({ input: roundedPoster, left, top });
-  }
-
-  const gridBuffer = await grid.composite(gridLayers).png().toBuffer();
-  const rotatedGrid = await sharp(gridBuffer)
-    .rotate(16, { background: { r: 0, g: 0, b: 0, alpha: 0 } })
-    .png()
-    .toBuffer();
-  const gridMeta = await sharp(rotatedGrid).metadata();
-  const gridLeft = 1920 - Math.round(gridMeta.width * 0.78);
-  const gridTop = Math.round((height - gridMeta.height) / 2);
-  const clippedLeft = Math.max(0, gridLeft);
-  const clippedTop = Math.max(0, gridTop);
-  const clippedRight = Math.min(width, gridLeft + gridMeta.width);
-  const clippedBottom = Math.min(height, gridTop + gridMeta.height);
-
-  if (clippedRight > clippedLeft && clippedBottom > clippedTop) {
-    const clipped = await sharp(rotatedGrid).extract({
-      left: clippedLeft - gridLeft,
-      top: clippedTop - gridTop,
-      width: clippedRight - clippedLeft,
-      height: clippedBottom - clippedTop,
-    }).png().toBuffer();
-    composites.push({ input: clipped, left: clippedLeft, top: clippedTop });
+    // 裁剪超出画布的部分，避免 sharp composite 对负坐标报错。
+    const addLayer = async (input, offsetX = 0, offsetY = 0) => {
+      const meta = await sharp(input).metadata();
+      const x = Math.round(pos.x + (pos.w - meta.width) / 2 + offsetX);
+      const y = Math.round(pos.y + (pos.h - meta.height) / 2 + offsetY);
+      const left = Math.max(0, x), top = Math.max(0, y);
+      const right = Math.min(width, x + meta.width), bottom = Math.min(height, y + meta.height);
+      if (right <= left || bottom <= top) return;
+      const clipped = await sharp(input).extract({
+        left: left - x, top: top - y, width: right - left, height: bottom - top,
+      }).png().toBuffer();
+      composites.push({ input: clipped, left, top });
+    };
+    await addLayer(shadowRotated, 7, 9);
+    await addLayer(posterRotated);
   }
 
   const outputPath = path.join(OUTPUT_DIR, coverFile);
   await mkdir(path.dirname(outputPath), { recursive: true });
-  await canvas.composite(composites).jpeg({ quality: 92, mozjpeg: true }).toFile(outputPath);
+  await canvas.composite(composites).jpeg({ quality: 90, mozjpeg: true }).toFile(outputPath);
   console.log('  ✓ ' + coverFile + '（使用 ' + posters.length + ' 张真实 TMDB ' + (mediaType === 'tv' ? '剧集' : '电影') + '海报）→ ' + outputPath);
 }
+
 async function writePlaylist(fileName, playlist) {
   const filePath = path.join(OUTPUT_DIR, fileName);
   await writeFile(filePath, `${JSON.stringify(playlist, null, 2)}\n`, 'utf8');
@@ -750,18 +730,23 @@ async function main() {
     sort_by: 'popularity.desc',
   };
 
-  const [zhRecentRaw, globalRecentRaw] = await Promise.all([
-    fetchTmdbList(
-      config.tmdbApiKey, '/discover/movie',
-      { ...recentParams, with_original_language: 'zh|cn' },
-      RECENT_ZH_PAGES, 'TMDB 华语院线新片',
-    ),
-    fetchTmdbList(
-      config.tmdbApiKey, '/discover/movie',
-      recentParams,
-      RECENT_GLOBAL_PAGES, 'TMDB 全球院线新片',
-    ),
-  ]);
+  // 分年抓取，避免最新热门榜独占候选池；单独查询普通话、粤语。
+  const zhRecentRaw = [];
+  const globalRecentRaw = [];
+  for (let year = Number(today.slice(0, 4)); year >= RECENT_MIN_YEAR; year--) {
+    const params = {
+      ...recentParams,
+      'primary_release_date.gte': year + '-01-01',
+      'primary_release_date.lte': year === Number(today.slice(0, 4)) ? today : year + '-12-31',
+    };
+    const [zh, yue, global] = await Promise.all([
+      fetchTmdbList(config.tmdbApiKey, '/discover/movie', {...params, with_original_language: 'zh', 'vote_count.gte': 3}, 55, '华语新片 ' + year),
+      fetchTmdbList(config.tmdbApiKey, '/discover/movie', {...params, with_original_language: 'cn', 'vote_count.gte': 3}, 20, '粤语新片 ' + year),
+      fetchTmdbList(config.tmdbApiKey, '/discover/movie', {...params, 'vote_count.gte': 10}, 100, '全球新片 ' + year),
+    ]);
+    zhRecentRaw.push(...zh, ...yue);
+    globalRecentRaw.push(...global);
+  }
 
   const isReleasedRecent = (movie) =>
     /^\d{4}-\d{2}-\d{2}$/.test(movie.release_date) &&
@@ -777,7 +762,7 @@ async function main() {
   const zhRecentCandidates = interleaveUnique(
     zhRecentLanguageCandidates,
     zhRecentGlobalCandidates,
-    1, 1, MOVIE_CATEGORY_LIMIT,
+    1, 1, Number.MAX_SAFE_INTEGER,
   );
   console.log(
     `  · 华语电影 TMDB 近期候选：语言筛选 ${zhRecentLanguageCandidates.length}，全球榜命中 ${zhRecentGlobalCandidates.length}，合并去重 ${zhRecentCandidates.length}`,
@@ -785,21 +770,17 @@ async function main() {
   const foreignRecentCandidates = globalRecentRaw.filter(isReleasedRecent)
     .filter((movie) => !isChineseMovie(movie));
 
-  const [globalTopRaw, zhTopRaw] = await Promise.all([
-    fetchTmdbList(
-      config.tmdbApiKey, '/movie/top_rated', {}, TOP_GLOBAL_PAGES, 'TMDB 全球高分电影',
-    ),
-    fetchTmdbList(
-      config.tmdbApiKey, '/discover/movie',
-      {
-        with_original_language: 'zh|cn',
-        'vote_average.gte': 6.8,
-        'vote_count.gte': 100,
-        sort_by: 'popularity.desc',
-      },
-      TOP_ZH_PAGES, 'TMDB 华语高分电影',
-    ),
+  const [globalTopRaw, mandarinTop, cantoneseTop] = await Promise.all([
+    fetchTmdbList(config.tmdbApiKey, '/movie/top_rated', {}, TOP_GLOBAL_PAGES, 'TMDB 全球高分电影'),
+    ...['zh','cn'].map(language => fetchTmdbList(config.tmdbApiKey, '/discover/movie', {
+      with_original_language: language,
+      'primary_release_date.lte': today,
+      'vote_average.gte': 7,
+      'vote_count.gte': 20,
+      sort_by: 'popularity.desc',
+    }, TOP_ZH_PAGES, 'TMDB 华语口碑电影 ' + language)),
   ]);
+  const zhTopRaw = [...mandarinTop, ...cantoneseTop];
 
   const isReleasedAnytime = (movie) =>
     /^\d{4}-\d{2}-\d{2}$/.test(movie.release_date) &&
@@ -813,7 +794,7 @@ async function main() {
   const zhTopCandidates = interleaveUnique(
     zhTopLanguageCandidates,
     zhTopGlobalCandidates,
-    1, 1, MOVIE_CATEGORY_LIMIT,
+    1, 1, Number.MAX_SAFE_INTEGER,
   );
   console.log(
     `  · 华语电影 TMDB 高分候选：语言筛选 ${zhTopLanguageCandidates.length}，全球榜命中 ${zhTopGlobalCandidates.length}，合并去重 ${zhTopCandidates.length}`,
@@ -851,36 +832,23 @@ async function main() {
   for (const category of TV_CATEGORIES) {
     console.log(`  · 正在筛选 ${category.name}（${category.countries.join('/')}）`);
     const countryFilter = category.countries.join('|');
+    const countryGroups = category.slug === 'japanese-korean-tv' ? category.countries : [countryFilter];
 
-    const [popularRaw, topRaw] = await Promise.all([
-      fetchTmdbList(
-        config.tmdbApiKey,
-        '/discover/tv',
-        {
-          with_origin_country: countryFilter,
-          'first_air_date.lte': today,
-          'vote_count.gte': category.popularVoteCount,
-          sort_by: 'popularity.desc',
-        },
-        TV_POPULAR_PAGES,
-        'TMDB ' + category.name + '热门剧集',
-        'tv',
-      ),
-      fetchTmdbList(
-        config.tmdbApiKey,
-        '/discover/tv',
-        {
-          with_origin_country: countryFilter,
-          'first_air_date.lte': today,
-          'vote_average.gte': 7.0,
-          'vote_count.gte': category.topVoteCount,
-          sort_by: 'vote_average.desc',
-        },
-        TV_TOP_PAGES,
-        'TMDB ' + category.name + '高分剧集',
-        'tv',
-      ),
-    ]);
+    const popularRaw = [];
+    const topRaw = [];
+    for (const country of countryGroups) {
+      const base = { with_origin_country: country, 'first_air_date.lte': today, without_genres: '10763,10764,10767' };
+      const [popular, top] = await Promise.all([
+        fetchTmdbList(config.tmdbApiKey, '/discover/tv', {
+          ...base, 'vote_count.gte': category.popularVoteCount, sort_by: 'popularity.desc',
+        }, TV_POPULAR_PAGES, category.name + ' 热门 ' + country, 'tv'),
+        fetchTmdbList(config.tmdbApiKey, '/discover/tv', {
+          ...base, 'vote_average.gte': 7, 'vote_count.gte': category.topVoteCount, sort_by: 'vote_average.desc',
+        }, TV_TOP_PAGES, category.name + ' 高分 ' + country, 'tv'),
+      ]);
+      popularRaw.push(...popular);
+      topRaw.push(...top);
+    }
 
     const popularCandidates = popularRaw.filter(isReleasedTv)
       .filter((show) => hasAnyOriginCountry(show, category.countries));
@@ -929,6 +897,13 @@ async function main() {
     })),
   ];
 
+  // 不允许空片单覆盖线上正常数据。
+  for (const output of outputs) {
+    if (!output.entries.length) throw new Error('拒绝发布空片单：' + output.name);
+    if (output.entries.some(entry => !entry.release_date || entry.release_date > today)) {
+      throw new Error('发现未来或未知日期作品：' + output.name);
+    }
+  }
   for (const output of outputs) {
     const coverFile = `covers/${output.slug}.jpg`;
     const coverUrl = `${COVER_BASE_URL}/${output.slug}.jpg`;
