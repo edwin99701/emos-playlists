@@ -29,13 +29,13 @@ const PLAYLIST_COVER = 'https://image.tmdb.org/t/p/w500/q6y0Go1tsGEsmtFryDOJo3dE
 
 const MIXED_NAME = '电影混合片单（近几年新片 + 高分电影）';
 const RECENT_MIN_YEAR = 2023;
-const RECENT_LIMIT = 1000;
-const TOP_LIMIT = 1000;
-const MIXED_LIMIT = 1500; // 第二轮容量测试 1500 条
-const TOP_GLOBAL_PAGES = 25;
-const TOP_ZH_PAGES = 15;
-const RECENT_ZH_PAGES = 15;
-const RECENT_GLOBAL_PAGES = 50;
+const RECENT_LIMIT = 2000;
+const TOP_LIMIT = 2000;
+const MIXED_LIMIT = 4000; // 单地址混合片单目标上限
+const TOP_GLOBAL_PAGES = 100;
+const TOP_ZH_PAGES = 60;
+const RECENT_ZH_PAGES = 60;
+const RECENT_GLOBAL_PAGES = 150;
 
 const SORT_MIN = 1;
 const SORT_MAX = 100;
