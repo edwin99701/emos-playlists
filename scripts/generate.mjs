@@ -44,9 +44,9 @@ const TV_CATEGORIES = [
     slug: 'chinese-tv',
     name: '国产剧集',
     subtitle: 'CHINESE TV SERIES',
-    countries: ['CN', 'HK', 'TW'],
-    popularVoteCount: 10,
-    topVoteCount: 30,
+    countries: ['CN'],
+    popularVoteCount: 50,
+    topVoteCount: 100,
   },
   {
     slug: 'western-tv',
@@ -66,8 +66,8 @@ const TV_CATEGORIES = [
     name: '日韩剧集',
     subtitle: 'JAPANESE & KOREAN TV',
     countries: ['JP', 'KR'],
-    popularVoteCount: 30,
-    topVoteCount: 50,
+    popularVoteCount: 50,
+    topVoteCount: 100,
   },
 ];
 
@@ -744,13 +744,16 @@ async function main() {
     /^\\d{4}-\\d{2}-\\d{2}$/.test(movie.release_date) &&
     movie.release_date >= earliest && movie.release_date <= today;
 
+  const isChineseMovie = (movie) =>
+    isChineseLanguage(movie.original_language) ||
+    hasAnyOriginCountry(movie, ['CN', 'HK', 'TW']);
   const zhRecentCandidates = interleaveUnique(
-    zhRecentRaw.filter(isReleasedRecent).filter((movie) => isChineseLanguage(movie.original_language)),
-    globalRecentRaw.filter(isReleasedRecent).filter((movie) => isChineseLanguage(movie.original_language)),
+    zhRecentRaw.filter(isReleasedRecent).filter(isChineseMovie),
+    globalRecentRaw.filter(isReleasedRecent).filter(isChineseMovie),
     1, 1, MOVIE_CATEGORY_LIMIT,
   );
   const foreignRecentCandidates = globalRecentRaw.filter(isReleasedRecent)
-    .filter((movie) => !isChineseLanguage(movie.original_language));
+    .filter((movie) => !isChineseMovie(movie));
 
   const [globalTopRaw, zhTopRaw] = await Promise.all([
     fetchTmdbList(
@@ -774,12 +777,12 @@ async function main() {
     movie.release_date <= today;
 
   const zhTopCandidates = interleaveUnique(
-    zhTopRaw.filter(isReleasedAnytime).filter((movie) => isChineseLanguage(movie.original_language)),
-    globalTopRaw.filter(isReleasedAnytime).filter((movie) => isChineseLanguage(movie.original_language)),
+    zhTopRaw.filter(isReleasedAnytime).filter(isChineseMovie),
+    globalTopRaw.filter(isReleasedAnytime).filter(isChineseMovie),
     1, 1, MOVIE_CATEGORY_LIMIT,
   );
   const foreignTopCandidates = globalTopRaw.filter(isReleasedAnytime)
-    .filter((movie) => !isChineseLanguage(movie.original_language));
+    .filter((movie) => !isChineseMovie(movie));
 
   const chineseRecent = sortRecentEntries(intersectWithLocal(zhRecentCandidates, movies));
   const foreignRecent = sortRecentEntries(intersectWithLocal(foreignRecentCandidates, movies));
