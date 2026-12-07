@@ -10,7 +10,7 @@
  *   dist/recent.json —— 单一混合片单（近几年已上映新片 + 全球/华语高分电影）
  */
 
-import { mkdir, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -43,7 +43,6 @@ const TV_CATEGORIES = [
   {
     slug: 'chinese-tv',
     name: '国产剧集',
-    subtitle: 'CHINESE TV SERIES',
     countries: ['CN', 'HK', 'TW'],
     popularVoteCount: 5,
     topVoteCount: 15,
@@ -51,7 +50,6 @@ const TV_CATEGORIES = [
   {
     slug: 'western-tv',
     name: '欧美剧集',
-    subtitle: 'WESTERN TV SERIES',
     countries: [
       'US', 'GB', 'CA', 'AU', 'NZ', 'IE', 'FR', 'DE', 'ES', 'IT',
       'NL', 'BE', 'CH', 'AT', 'SE', 'NO', 'DK', 'FI', 'PT', 'PL',
@@ -64,7 +62,6 @@ const TV_CATEGORIES = [
   {
     slug: 'japanese-korean-tv',
     name: '日韩剧集',
-    subtitle: 'JAPANESE & KOREAN TV',
     countries: ['JP', 'KR'],
     popularVoteCount: 10,
     topVoteCount: 30,
@@ -524,188 +521,6 @@ function buildPlaylist(name, entries, updatedAt, tmdbType = 'movie', coverUrl) {
   };
 }
 
-function escapeXml(value) {
-  return String(value).replace(/[<>&"']/g, (char) => ({
-    '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&apos;',
-  })[char]);
-}
-
-async function createCover(entries, apiKey, {
-  mediaType = 'movie',
-  playlistName = '电影精选',
-  subtitle = 'MOVIES',
-  coverFile = 'cover.jpg',
-} = {}) {
-  const sharp = (await import('sharp')).default;
-  const sampleCount = 8;
-  const selected = [];
-  const seen = new Set();
-
-  for (let i = 0; i < sampleCount && entries.length > 0; i += 1) {
-    const index = sampleCount === 1
-      ? 0
-      : Math.round((i * (entries.length - 1)) / (sampleCount - 1));
-    const entry = entries[index];
-    if (entry && !seen.has(entry.tmdb_id)) {
-      seen.add(entry.tmdb_id);
-      selected.push(entry);
-    }
-  }
-
-  const posterResults = await Promise.all(selected.map(async (entry) => {
-    try {
-      const detailPath = mediaType === 'tv' ? '/tv/' : '/movie/';
-      const request = tmdbRequest(apiKey, detailPath + entry.tmdb_id, { language: 'zh-CN' });
-      const details = await readJson(
-        await fetchWithRetry(request.url, { headers: request.headers }, { label: '获取海报信息：' + entry.title }),
-        'TMDB 海报信息',
-      );
-      if (!details.poster_path) return null;
-
-      const imageUrl = 'https://image.tmdb.org/t/p/w500' + details.poster_path;
-      const response = await fetchWithRetry(imageUrl, {}, { label: '下载' + playlistName + '海报：' + entry.title });
-      if (!response.ok) return null;
-
-      return {
-        title: entry.title,
-        buffer: Buffer.from(await response.arrayBuffer()),
-      };
-    } catch (error) {
-      console.warn('  ! 海报获取失败：' + entry.title + '：' + error.message);
-      return null;
-    }
-  }));
-
-  const posters = posterResults.filter(Boolean);
-  if (posters.length < 4) {
-    console.warn('  ! ' + playlistName + ' 仅取得 ' + posters.length + ' 张真实海报，仍生成分类封面');
-  }
-
-  // Emby 横版封面：严格 16:9，左侧留白放标题，右侧为无边框倾斜海报墙。
-  const width = 1920;
-  const height = 1080;
-  const palettes = {
-    '华语电影': ['#16070d', '#3a101c', '#080407', '#e8b56d'],
-    '外语电影': ['#07101f', '#18304d', '#050912', '#70c5ed'],
-    '国产剧集': ['#071b19', '#17483f', '#040d0c', '#72d1b2'],
-    '欧美剧集': ['#100d1b', '#382342', '#07050c', '#bda0f2'],
-    '日韩剧集': ['#160b1d', '#442039', '#08050c', '#f09bc0'],
-  };
-  const [bgStart, bgMid, bgEnd, accent] = palettes[playlistName]
-    || ['#101522', '#26344a', '#070a11', '#75c9d8'];
-
-  const backgroundSvg = Buffer.from(
-    '<svg width="' + width + '" height="' + height + '" xmlns="http://www.w3.org/2000/svg">' +
-    '<defs>' +
-    '<linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">' +
-    '<stop offset="0" stop-color="' + bgStart + '"/>' +
-    '<stop offset=".58" stop-color="' + bgMid + '"/>' +
-    '<stop offset="1" stop-color="' + bgEnd + '"/>' +
-    '</linearGradient>' +
-    '<linearGradient id="leftShade" x1="0" y1="0" x2="1" y2="0">' +
-    '<stop offset="0" stop-color="' + bgEnd + '" stop-opacity=".48"/>' +
-    '<stop offset=".52" stop-color="' + bgStart + '" stop-opacity=".18"/>' +
-    '<stop offset=".78" stop-color="' + bgStart + '" stop-opacity="0"/>' +
-    '</linearGradient>' +
-    '<radialGradient id="glow" cx=".19" cy=".48" r=".72">' +
-    '<stop offset="0" stop-color="' + accent + '" stop-opacity=".18"/>' +
-    '<stop offset="1" stop-color="' + accent + '" stop-opacity="0"/>' +
-    '</radialGradient>' +
-    '</defs>' +
-    '<rect width="' + width + '" height="' + height + '" fill="url(#bg)"/>' +
-    '<rect width="' + width + '" height="' + height + '" fill="url(#leftShade)"/>' +
-    '<rect width="' + width + '" height="' + height + '" fill="url(#glow)"/>' +
-    '<path d="M0 875 C270 760 470 835 770 1080" fill="none" stroke="' + accent + '" stroke-opacity=".10" stroke-width="2"/>' +
-    '<path d="M0 0 L530 0 L0 310 Z" fill="#fff" opacity=".018"/>' +
-    '<rect x="108" y="420" width="8" height="78" rx="4" fill="' + accent + '"/>' +
-    '<text x="148" y="492" fill="#f7f8fb" font-family="Noto Sans CJK SC, sans-serif" font-size="108" font-weight="800" letter-spacing="2">' + escapeXml(playlistName) + '</text>' +
-    '<text x="150" y="578" fill="' + accent + '" font-family="Arial, sans-serif" font-size="30" font-weight="600" letter-spacing="9">' + escapeXml(subtitle) + '</text>' +
-    '<path d="M150 638 H565" stroke="#fff" stroke-opacity=".22" stroke-width="2"/>' +
-    '<text x="150" y="692" fill="#e8edf5" fill-opacity=".68" font-family="Arial, sans-serif" font-size="18" letter-spacing="4">POPULAR  ·  TOP RATED  ·  CURATED FOR YOU</text>' +
-    '</svg>',
-  );
-
-  const canvas = sharp({
-    create: { width, height, channels: 4, background: bgEnd },
-  });
-  const composites = [{ input: backgroundSvg, left: 0, top: 0 }];
-
-  // 4 列错位排布；首尾与上下边缘自然溢出，避免规则九宫格的拼贴感。
-  const positions = [
-    { x: 820, y: -125, w: 270, h: 405, angle: -8 },
-    { x: 1070, y: 45, w: 260, h: 390, angle: 7 },
-    { x: 1325, y: -95, w: 275, h: 412, angle: -6 },
-    { x: 1595, y: 35, w: 285, h: 428, angle: 8 },
-    { x: 850, y: 665, w: 270, h: 405, angle: 7 },
-    { x: 1105, y: 600, w: 280, h: 420, angle: -7 },
-    { x: 1380, y: 690, w: 270, h: 405, angle: 6 },
-    { x: 1645, y: 610, w: 300, h: 450, angle: -8 },
-  ];
-
-  for (let i = 0; i < posters.length && i < positions.length; i += 1) {
-    const pos = positions[i];
-    const resized = await sharp(posters[i].buffer)
-      .resize(pos.w, pos.h, { fit: 'cover', position: 'attention' })
-      .png()
-      .toBuffer();
-
-    // 只裁切海报自身圆角，不添加白边、相框或描边。
-    const maskSvg = Buffer.from(
-      '<svg width="' + pos.w + '" height="' + pos.h + '" xmlns="http://www.w3.org/2000/svg">' +
-      '<rect width="' + pos.w + '" height="' + pos.h + '" rx="12" fill="#fff"/>' +
-      '</svg>',
-    );
-    const posterLayer = await sharp(resized)
-      .ensureAlpha()
-      .composite([{ input: maskSvg, blend: 'dest-in' }])
-      .png()
-      .toBuffer();
-
-    const shadowSvg = Buffer.from(
-      '<svg width="' + pos.w + '" height="' + pos.h + '" xmlns="http://www.w3.org/2000/svg">' +
-      '<rect x="8" y="10" width="' + (pos.w - 16) + '" height="' + (pos.h - 20) + '" rx="14" fill="#000" fill-opacity=".72"/>' +
-      '</svg>',
-    );
-    const shadow = await sharp(shadowSvg).blur(20).png().toBuffer();
-    const shadowRotated = await sharp(shadow)
-      .rotate(pos.angle, { background: { r: 0, g: 0, b: 0, alpha: 0 } })
-      .png()
-      .toBuffer();
-    const posterRotated = await sharp(posterLayer)
-      .rotate(pos.angle, { background: { r: 0, g: 0, b: 0, alpha: 0 } })
-      .png()
-      .toBuffer();
-
-    // 将旋转后超出画布的部分裁切到画布范围内，避免负坐标合成错误。
-    const addLayer = async (input, offsetX = 0, offsetY = 0) => {
-      const meta = await sharp(input).metadata();
-      const x = Math.round(pos.x + (pos.w - meta.width) / 2 + offsetX);
-      const y = Math.round(pos.y + (pos.h - meta.height) / 2 + offsetY);
-      const left = Math.max(0, x);
-      const top = Math.max(0, y);
-      const right = Math.min(width, x + meta.width);
-      const bottom = Math.min(height, y + meta.height);
-      if (right <= left || bottom <= top) return;
-
-      const clipped = await sharp(input).extract({
-        left: left - x,
-        top: top - y,
-        width: right - left,
-        height: bottom - top,
-      }).png().toBuffer();
-      composites.push({ input: clipped, left, top });
-    };
-
-    await addLayer(shadowRotated, 8, 10);
-    await addLayer(posterRotated);
-  }
-
-  const outputPath = path.join(OUTPUT_DIR, coverFile);
-  await mkdir(path.dirname(outputPath), { recursive: true });
-  await canvas.composite(composites).jpeg({ quality: 92, mozjpeg: true }).toFile(outputPath);
-  console.log('  ✓ ' + coverFile + '（使用 ' + posters.length + ' 张真实 TMDB ' + (mediaType === 'tv' ? '剧集' : '电影') + '海报，1920×1080）→ ' + outputPath);
-}
-
 async function writePlaylist(fileName, playlist) {
   const filePath = path.join(OUTPUT_DIR, fileName);
   await writeFile(filePath, `${JSON.stringify(playlist, null, 2)}\n`, 'utf8');
@@ -900,7 +715,7 @@ async function main() {
   }
 
   // ------------------------------ 写入 ------------------------------
-  console.log('== 4/5 生成分类封面与 JSON ==');
+  console.log('== 4/5 复制固定封面并生成 JSON ==');
   await mkdir(OUTPUT_DIR, { recursive: true });
 
   const outputs = [
@@ -908,7 +723,6 @@ async function main() {
       file: 'recent.json',
       slug: 'chinese-movies',
       name: '华语电影',
-      subtitle: 'CHINESE MOVIES',
       mediaType: 'movie',
       entries: chineseMovies,
     },
@@ -916,7 +730,6 @@ async function main() {
       file: 'foreign-movies.json',
       slug: 'foreign-movies',
       name: '外语电影',
-      subtitle: 'WORLD CINEMA',
       mediaType: 'movie',
       entries: foreignMovies,
     },
@@ -924,7 +737,6 @@ async function main() {
       file: category.slug + '.json',
       slug: category.slug,
       name: category.name,
-      subtitle: category.subtitle,
       mediaType: 'tv',
       entries: category.entries,
     })),
@@ -937,15 +749,15 @@ async function main() {
       throw new Error('发现未来或未知日期作品：' + output.name);
     }
   }
+  const coverOutputDir = path.join(OUTPUT_DIR, 'covers');
+  await mkdir(coverOutputDir, { recursive: true });
   for (const output of outputs) {
-    const coverFile = `covers/${output.slug}.jpg`;
-    const coverUrl = `${COVER_BASE_URL}/${output.slug}.jpg`;
-    await createCover(output.entries, config.tmdbApiKey, {
-      mediaType: output.mediaType,
-      playlistName: output.name,
-      subtitle: output.subtitle,
-      coverFile,
-    });
+    const coverFileName = `${output.slug}.jpg`;
+    const coverUrl = `${COVER_BASE_URL}/${coverFileName}`;
+    await copyFile(
+      path.join(PROJECT_ROOT, 'covers', coverFileName),
+      path.join(coverOutputDir, coverFileName),
+    );
     await writePlaylist(
       output.file,
       buildPlaylist(output.name, output.entries, today + ' 00:00:00', output.mediaType, coverUrl),

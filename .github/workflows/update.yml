@@ -22,11 +22,6 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '20'
-      - name: Install cover rendering dependencies
-        run: |
-          npm install --no-save --package-lock=false sharp@0.34.5
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends fonts-noto-cjk
       - name: Generate JSON playlists
         env:
           CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}

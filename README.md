@@ -12,7 +12,7 @@
 | `dist/western-tv.json` | 欧美剧集 | `tv` |
 | `dist/japanese-korean-tv.json` | 日韩剧集 | `tv` |
 
-每个片单都有独立封面，使用 TMDB 真实海报生成 1920×1080（16:9）横版封面：左侧深色渐变文字区，右侧无边框、错位倾斜的海报墙，输出在 `dist/covers/`。
+五个片单使用仓库 `covers/` 中的固定 JPG 原图（1280×720）。每次发布都会将原图复制到 `dist/covers/`，沿用现有封面地址。
 
 GitHub Pages 地址：
 
@@ -49,7 +49,7 @@ GitHub Pages 地址：
 2. 解析 `Type === "Movie"` 和 `Type === "Series"`，分别按 TMDB ID 去重。
 3. 使用 TMDB 电影与剧集接口获取热门/高分候选。
 4. 按片单类别、上映/首播日期及本地媒体库交集筛选。
-5. 为五个分类生成独立 JSON 与海报拼贴封面。
+5. 为五个分类生成独立 JSON，并复制对应的固定封面。
 6. GitHub Actions 将 `dist/` 发布到 GitHub Pages。
 
 ## 环境变量
@@ -69,11 +69,8 @@ EMOS 动态抓取的自动同步时间由 EMOS 平台自身控制。新增片单
 
 ## 本地运行
 
-需要 Node.js 20+。封面生成使用 `sharp`：
+需要 Node.js 20+。
 
 ```bash
-npm install --no-save --package-lock=false sharp@0.34.5
 node scripts/generate.mjs
 ```
-
-GitHub Actions 会安装 `sharp` 与 Noto CJK 字体后执行生成流程。
