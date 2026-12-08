@@ -25,6 +25,7 @@ const OUTPUT_DIR = process.env.OUTPUT_DIR
   : path.join(PROJECT_ROOT, 'dist');
 
 const CACHE_KEY_PREFIX = 'emos_cat_v1';
+const COVER_BASE_URL = 'https://edwin99701.github.io/emos-playlists/covers';
 
 const MIXED_NAME = '电影精选';
 const RECENT_MIN_YEAR = 2022;
@@ -560,9 +561,10 @@ function sortValue(index, total, min = SORT_MIN, max = SORT_MAX) {
   return Math.min(max, Math.max(min, Math.round(raw)));
 }
 
-function buildPlaylist(name, entries, updatedAt, tmdbType = 'movie') {
+function buildPlaylist(name, entries, updatedAt, tmdbType, coverUrl) {
   return {
     name,
+    cover: coverUrl,
     updated_at: updatedAt,
     videos: entries.map((entry, index) => ({
       tmdb_id: entry.tmdb_id,
@@ -828,18 +830,21 @@ async function main() {
       throw new Error('发现未来或未知日期作品：' + output.name);
     }
   }
-  // Keep existing image URLs available without supplying a cover in the playlist feed.
+  // Publish the fixed WebP covers and keep the older JPG addresses available.
   const coverOutputDir = path.join(OUTPUT_DIR, 'covers');
   await mkdir(coverOutputDir, { recursive: true });
   for (const output of outputs) {
-    const coverFileName = `${output.slug}.jpg`;
-    await copyFile(
-      path.join(PROJECT_ROOT, 'covers', coverFileName),
-      path.join(coverOutputDir, coverFileName),
-    );
+    for (const extension of ['webp', 'jpg']) {
+      const coverFileName = `${output.slug}.${extension}`;
+      await copyFile(
+        path.join(PROJECT_ROOT, 'covers', coverFileName),
+        path.join(coverOutputDir, coverFileName),
+      );
+    }
+    const coverUrl = `${COVER_BASE_URL}/${output.slug}.webp`;
     await writePlaylist(
       output.file,
-      buildPlaylist(output.name, output.entries, today + ' 00:00:00', output.mediaType),
+      buildPlaylist(output.name, output.entries, today + ' 00:00:00', output.mediaType, coverUrl),
     );
   }
 
