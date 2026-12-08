@@ -374,6 +374,7 @@ async function fetchTmdbList(apiKey, pathname, params, maxPages, labelPrefix, me
       seen.add(id);
       list.push({
         id,
+        hasPoster: typeof item.poster_path === 'string' && item.poster_path.trim().length > 0,
         // TV 使用 first_air_date；统一映射到 release_date，供通用日期筛选与排序复用。
         release_date: typeof (mediaType === 'tv' ? item.first_air_date : item.release_date) === 'string'
           ? (mediaType === 'tv' ? item.first_air_date : item.release_date)
@@ -613,7 +614,7 @@ async function main() {
     `  · 华语电影 TMDB 近期候选：语言筛选 ${zhRecentLanguageCandidates.length}，全球榜命中 ${zhRecentGlobalCandidates.length}，合并去重 ${zhRecentCandidates.length}`,
   );
   const foreignRecentCandidates = globalRecentRaw.filter(isReleasedRecent)
-    .filter((movie) => !isChineseMovie(movie));
+    .filter((movie) => !isChineseMovie(movie) && movie.hasPoster);
 
   const [globalTopRaw, mandarinTop, cantoneseTop] = await Promise.all([
     fetchTmdbList(config.tmdbApiKey, '/movie/top_rated', {}, TOP_GLOBAL_PAGES, 'TMDB 全球高分电影'),
@@ -645,7 +646,7 @@ async function main() {
     `  · 华语电影 TMDB 高分候选：语言筛选 ${zhTopLanguageCandidates.length}，全球榜命中 ${zhTopGlobalCandidates.length}，合并去重 ${zhTopCandidates.length}`,
   );
   const foreignTopCandidates = globalTopRaw.filter(isReleasedAnytime)
-    .filter((movie) => !isChineseMovie(movie));
+    .filter((movie) => !isChineseMovie(movie) && movie.hasPoster);
 
   const chineseRecent = sortRecentEntries(intersectWithLocal(zhRecentCandidates, movies));
   const foreignRecent = sortRecentEntries(intersectWithLocal(foreignRecentCandidates, movies));
