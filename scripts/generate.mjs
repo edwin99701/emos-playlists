@@ -25,8 +25,6 @@ const OUTPUT_DIR = process.env.OUTPUT_DIR
   : path.join(PROJECT_ROOT, 'dist');
 
 const CACHE_KEY_PREFIX = 'emos_cat_v1';
-const PAGES_BASE_URL = 'https://edwin99701.github.io/emos-playlists';
-const COVER_BASE_URL = `${PAGES_BASE_URL}/covers`;
 
 const MIXED_NAME = '电影精选';
 const RECENT_MIN_YEAR = 2022;
@@ -507,10 +505,9 @@ function sortValue(index, total, min = SORT_MIN, max = SORT_MAX) {
   return Math.min(max, Math.max(min, Math.round(raw)));
 }
 
-function buildPlaylist(name, entries, updatedAt, tmdbType = 'movie', coverUrl) {
+function buildPlaylist(name, entries, updatedAt, tmdbType = 'movie') {
   return {
     name,
-    cover: coverUrl,
     updated_at: updatedAt,
     videos: entries.map((entry, index) => ({
       tmdb_id: entry.tmdb_id,
@@ -749,18 +746,18 @@ async function main() {
       throw new Error('发现未来或未知日期作品：' + output.name);
     }
   }
+  // Keep existing image URLs available without supplying a cover in the playlist feed.
   const coverOutputDir = path.join(OUTPUT_DIR, 'covers');
   await mkdir(coverOutputDir, { recursive: true });
   for (const output of outputs) {
     const coverFileName = `${output.slug}.jpg`;
-    const coverUrl = `${COVER_BASE_URL}/${coverFileName}`;
     await copyFile(
       path.join(PROJECT_ROOT, 'covers', coverFileName),
       path.join(coverOutputDir, coverFileName),
     );
     await writePlaylist(
       output.file,
-      buildPlaylist(output.name, output.entries, today + ' 00:00:00', output.mediaType, coverUrl),
+      buildPlaylist(output.name, output.entries, today + ' 00:00:00', output.mediaType),
     );
   }
 
