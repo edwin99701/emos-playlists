@@ -37,6 +37,21 @@ const TOP_ZH_PAGES = 100;
 const TV_POPULAR_PAGES = 120;
 const TV_TOP_PAGES = 100;
 const TV_LIMIT = 2000;
+
+// 已核对的豆瓣候选，使用 TMDB ID 供后续自动更新时重新校验。
+const CURATED_CHINESE_MOVIE_IDS = [
+  418383, 358908, 457837, 535167, 612845, 543762, 618243, 584242,
+  734778, 638032, 639557, 852355, 47423,
+];
+const CURATED_CHINESE_TV_IDS = [
+  71272, 75517, 93362, 78984, 81992, 84401, 81558, 110834,
+  115238, 241413, 271640, 220541, 54614, 108175, 98704, 118205,
+  92430, 52461, 96191, 100187, 257738, 201065, 53648, 79430,
+  76052, 90434, 121846, 92441, 93356, 128602, 135516, 89525,
+  135466, 127622, 78989, 134627, 300278, 86393, 33342, 258980,
+  111018, 108380, 81342, 92495, 92494, 198093, 88124, 105852,
+];
+
 const TV_CATEGORIES = [
   {
     slug: 'chinese-tv',
@@ -472,6 +487,41 @@ function intersectWithLocal(tmdbList, localMovies) {
   return matched;
 }
 
+async function appendCuratedTitles(config, {
+  ids, mediaType, library, entries, limit, isEligible,
+}) {
+  const seen = new Set(entries.map((entry) => entry.tmdb_id));
+  const candidates = ids.filter((id) => library.has(id) && !seen.has(id));
+  const added = [];
+  const isMovie = mediaType === 'movie';
+
+  for (let offset = 0; offset < candidates.length && entries.length + added.length < limit; offset += 5) {
+    const batch = await Promise.all(candidates.slice(offset, offset + 5).map(async (id) => {
+      const { url, headers } = tmdbRequest(config.tmdbApiKey, `/${mediaType}/${id}`, { language: 'zh-CN' });
+      const response = await fetchWithRetry(url, { headers }, { label: `精选条目 TMDB ${mediaType} ${id}` });
+      if (response.status === 404) return null;
+      const detail = await readJson(response, '精选条目 TMDB 详情');
+      const item = {
+        ...detail,
+        release_date: (isMovie ? detail.release_date : detail.first_air_date) ?? '',
+        title: isMovie ? detail.title : detail.name,
+        original_title: isMovie ? detail.original_title : detail.original_name,
+      };
+
+      if (item.id !== id || !isEligible(item) || typeof item.poster_path !== 'string' || !item.poster_path.trim()) {
+        return null;
+      }
+      const [entry] = intersectWithLocal([item], library);
+      return entry ?? null;
+    }));
+    added.push(...batch.filter(Boolean));
+  }
+
+  const included = added.slice(0, limit - entries.length);
+  console.log(`  · 补充精选 ${mediaType}：新增 ${included.length} 条，候选 ${ids.length} 条`);
+  return [...entries, ...included];
+}
+
 function sortRecentEntries(entries) {
   // 近期电影优先按热度，避免小众新片仅凭上映日期挤到前面。
   return [...entries].sort((a, b) =>
@@ -657,9 +707,14 @@ async function main() {
   const chineseTop = sortQualityEntries(intersectWithLocal(zhTopCandidates, movies));
   const foreignTop = sortQualityEntries(intersectWithLocal(foreignTopCandidates, movies));
 
-  const chineseMovies = interleaveUnique(
-    chineseRecent, chineseTop, 1, 1, MOVIE_CATEGORY_LIMIT,
-  );
+  const chineseMovies = await appendCuratedTitles(config, {
+    ids: CURATED_CHINESE_MOVIE_IDS,
+    mediaType: 'movie',
+    library: movies,
+    entries: interleaveUnique(chineseRecent, chineseTop, 1, 1, MOVIE_CATEGORY_LIMIT),
+    limit: MOVIE_CATEGORY_LIMIT,
+    isEligible: (movie) => isReleasedAnytime(movie) && isChineseMovie(movie),
+  });
   const foreignMovies = interleaveUnique(
     foreignRecent, foreignTop, 1, 1, MOVIE_CATEGORY_LIMIT,
   );
@@ -707,7 +762,17 @@ async function main() {
 
     const popularMatched = sortRecentEntries(intersectWithLocal(popularCandidates, series));
     const topMatched = sortQualityEntries(intersectWithLocal(topCandidates, series));
-    const entries = interleaveUnique(popularMatched, topMatched, 1, 1, TV_LIMIT);
+    let entries = interleaveUnique(popularMatched, topMatched, 1, 1, TV_LIMIT);
+    if (category.slug === 'chinese-tv') {
+      entries = await appendCuratedTitles(config, {
+        ids: CURATED_CHINESE_TV_IDS,
+        mediaType: 'tv',
+        library: series,
+        entries,
+        limit: TV_LIMIT,
+        isEligible: (show) => isReleasedTv(show) && hasAnyOriginCountry(show, category.countries),
+      });
+    }
 
     console.log(
       `  · ${category.name}：TMDB 热门 ${popularRaw.length} / 高分 ${topRaw.length}；日期及地区筛选后 ${popularCandidates.length} / ${topCandidates.length}；本地库匹配 ${popularMatched.length} / ${topMatched.length}；最终 ${entries.length} 部`,
