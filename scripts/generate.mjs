@@ -613,8 +613,12 @@ async function main() {
   console.log(
     `  · 华语电影 TMDB 近期候选：语言筛选 ${zhRecentLanguageCandidates.length}，全球榜命中 ${zhRecentGlobalCandidates.length}，合并去重 ${zhRecentCandidates.length}`,
   );
+  // This title has a TMDB poster but shows a blank card in the player's catalog.
+  const excludedForeignMovieIds = new Set([1741419]); // WWE Survivor Series: WarGames 2026
+  const hasUsableForeignMoviePoster = (movie) =>
+    !isChineseMovie(movie) && movie.hasPoster && !excludedForeignMovieIds.has(movie.id);
   const foreignRecentCandidates = globalRecentRaw.filter(isReleasedRecent)
-    .filter((movie) => !isChineseMovie(movie) && movie.hasPoster);
+    .filter(hasUsableForeignMoviePoster);
 
   const [globalTopRaw, mandarinTop, cantoneseTop] = await Promise.all([
     fetchTmdbList(config.tmdbApiKey, '/movie/top_rated', {}, TOP_GLOBAL_PAGES, 'TMDB 全球高分电影'),
@@ -646,7 +650,7 @@ async function main() {
     `  · 华语电影 TMDB 高分候选：语言筛选 ${zhTopLanguageCandidates.length}，全球榜命中 ${zhTopGlobalCandidates.length}，合并去重 ${zhTopCandidates.length}`,
   );
   const foreignTopCandidates = globalTopRaw.filter(isReleasedAnytime)
-    .filter((movie) => !isChineseMovie(movie) && movie.hasPoster);
+    .filter(hasUsableForeignMoviePoster);
 
   const chineseRecent = sortRecentEntries(intersectWithLocal(zhRecentCandidates, movies));
   const foreignRecent = sortRecentEntries(intersectWithLocal(foreignRecentCandidates, movies));
