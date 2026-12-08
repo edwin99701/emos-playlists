@@ -1,0 +1,908 @@
+name: Audit additional playlist candidates
+on:
+  push:
+    branches:
+      - audit/playlist-expansion
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      # User authorized this read-only run on the existing repository's runner.
+      # Use the existing Cloudflare and TMDB endpoints. Emit aggregate counts only.
+      - name: Count candidates
+        env:
+          CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
+          CF_D1_DATABASE_ID: ${{ secrets.CF_D1_DATABASE_ID }}
+          CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+        run: |
+          node --input-type=module <<'AUDIT_SCRIPT'
+          #!/usr/bin/env node
+          /**
+           * emos 动态片单自动生成
+           *
+           * 数据来源：
+           *   1. Cloudflare D1（emos_catalog 表，缓存键前缀 emos_cat_v1）—— 本地媒体库
+           *   2. TMDB —— 全局高分榜 + 华语高分/热门新片
+           *
+           * 产物（emos 动态片单 JSON）：
+           *   dist/recent.json —— 单一混合片单（近几年已上映新片 + 全球/华语高分电影）
+           */
+          
+          import { copyFile, mkdir, writeFile } from 'node:fs/promises';
+          import path from 'node:path';
+          import { fileURLToPath } from 'node:url';
+          import { setTimeout as sleep } from 'node:timers/promises';
+          
+          // ---------------------------------------------------------------------------
+          // 常量配置（在 emos 成功保存地址后，可把 200 改大到 2000 或 3000）
+          // ---------------------------------------------------------------------------
+          
+          const PROJECT_ROOT = process.cwd();
+          const OUTPUT_DIR = process.env.OUTPUT_DIR
+            ? path.resolve(process.env.OUTPUT_DIR)
+            : path.join(PROJECT_ROOT, 'dist');
+          
+          const CACHE_KEY_PREFIX = 'emos_cat_v1';
+          
+          const MIXED_NAME = '电影精选';
+          const RECENT_MIN_YEAR = 2022;
+          const MOVIE_CATEGORY_LIMIT = Number.MAX_SAFE_INTEGER;
+          const RECENT_GLOBAL_PAGES = 150;
+          const RECENT_ZH_PAGES = 60;
+          const TOP_GLOBAL_PAGES = 250;
+          const TOP_ZH_PAGES = 100;
+          
+          const TV_POPULAR_PAGES = 120;
+          const TV_TOP_PAGES = 100;
+          const TV_LIMIT = Number.MAX_SAFE_INTEGER;
+          const TV_CATEGORIES = [
+            {
+              slug: 'chinese-tv',
+              name: '国产剧集',
+              countries: ['CN', 'HK', 'TW'],
+              popularVoteCount: 5,
+              topVoteCount: 15,
+            },
+            {
+              slug: 'western-tv',
+              name: '欧美剧集',
+              countries: [
+                'US', 'GB', 'CA', 'AU', 'NZ', 'IE', 'FR', 'DE', 'ES', 'IT',
+                'NL', 'BE', 'CH', 'AT', 'SE', 'NO', 'DK', 'FI', 'PT', 'PL',
+                'CZ', 'GR', 'IS', 'LU', 'RO', 'HU', 'BG', 'HR', 'SI', 'SK',
+                'EE', 'LV', 'LT',
+              ],
+              popularVoteCount: 30,
+              topVoteCount: 100,
+            },
+            {
+              slug: 'japanese-korean-tv',
+              name: '日韩剧集',
+              countries: ['JP', 'KR'],
+              popularVoteCount: 10,
+              topVoteCount: 30,
+            },
+          ];
+          
+          const SORT_MIN = 1;
+          const SORT_MAX = 100;
+          
+          const TMDB_BASE = 'https://api.themoviedb.org/3';
+          const REQUEST_TIMEOUT_MS = 30_000;
+          const MAX_ATTEMPTS = 4;
+          
+          const RETRYABLE_STATUS = new Set([408, 425, 429, 500, 502, 503, 504]);
+          
+          // ---------------------------------------------------------------------------
+          // 通用工具
+          // ---------------------------------------------------------------------------
+          
+          function backoffMs(attempt) {
+            return Math.min(1_000 * 2 ** (attempt - 1), 15_000) + Math.floor(Math.random() * 250);
+          }
+          
+          async function fetchWithRetry(url, init = {}, { label = url, attempts = MAX_ATTEMPTS } = {}) {
+            let lastError;
+          
+            for (let attempt = 1; attempt <= attempts; attempt += 1) {
+              try {
+                const response = await fetch(url, {
+                  ...init,
+                  signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+                });
+          
+                if (RETRYABLE_STATUS.has(response.status) && attempt < attempts) {
+                  const retryAfter = Number(response.headers.get('retry-after'));
+                  const waitMs =
+                    Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1000 : backoffMs(attempt);
+                  console.warn(`  ! ${label} 返回 ${response.status}，${Math.round(waitMs / 1000)}s 后重试（${attempt}/${attempts}）`);
+                  await sleep(waitMs);
+                  continue;
+                }
+          
+                return response;
+              } catch (error) {
+                lastError = error;
+                if (attempt < attempts) {
+                  const waitMs = backoffMs(attempt);
+                  console.warn(`  ! ${label} 请求异常（${error.name}: ${error.message}），${Math.round(waitMs / 1000)}s 后重试（${attempt}/${attempts}）`);
+                  await sleep(waitMs);
+                  continue;
+                }
+                throw new Error(`${label} 请求失败：${error.message}`, { cause: error });
+              }
+            }
+          
+            throw lastError ?? new Error(`${label} 请求失败`);
+          }
+          
+          async function readJson(response, label) {
+            const text = await response.text();
+            if (!response.ok) {
+              throw new Error(`${label} 返回 HTTP ${response.status}：${text.slice(0, 300)}`);
+            }
+            try {
+              return JSON.parse(text);
+            } catch (error) {
+              throw new Error(`${label} 返回的不是合法 JSON：${text.slice(0, 300)}`, { cause: error });
+            }
+          }
+          
+          /**
+           * 按比例交替混排两个列表并去重（例如 ratioA=2, ratioB=1 表示每 2 条 A 穿插 1 条 B）
+           */
+          function interleaveUnique(listA, listB, ratioA, ratioB, limit) {
+            const result = [];
+            const seen = new Set();
+            let i = 0;
+            let j = 0;
+          
+            const pushNext = (list, getIdx, setIdx, count) => {
+              let added = 0;
+              while (added < count && getIdx() < list.length && result.length < limit) {
+                const item = list[getIdx()];
+                setIdx(getIdx() + 1);
+                // TMDB 原始结果使用 id；与本地库匹配后的条目使用 tmdb_id。
+                // 统一取值，避免原始候选合并时所有条目都被当成 undefined 而去重掉。
+                const itemId = item.tmdb_id ?? item.id;
+                if (itemId === null || itemId === undefined || seen.has(itemId)) continue;
+                seen.add(itemId);
+                result.push(item);
+                added += 1;
+              }
+            };
+          
+            while (result.length < limit && (i < listA.length || j < listB.length)) {
+              pushNext(listA, () => i, (v) => { i = v; }, ratioA);
+              pushNext(listB, () => j, (v) => { j = v; }, ratioB);
+            }
+          
+            return result;
+          }
+          
+          // ---------------------------------------------------------------------------
+          // Cloudflare D1
+          // ---------------------------------------------------------------------------
+          
+          async function d1Query(config, sql, params = []) {
+            const url =
+              `https://api.cloudflare.com/client/v4/accounts/${config.accountId}` +
+              `/d1/database/${config.databaseId}/query`;
+          
+            const response = await fetchWithRetry(
+              url,
+              {
+                method: 'POST',
+                headers: {
+                  Authorization: `Bearer ${config.apiToken}`,
+                  'Content-Type': 'application/json',
+                },
+                body: JSON.stringify({ sql, params }),
+              },
+              { label: `D1 查询（${sql.slice(0, 60)}…）` },
+            );
+          
+            const payload = await readJson(response, 'D1 查询');
+            if (!payload?.success) {
+              const detail = payload?.errors?.map((e) => e.message).join('; ') || '未知错误';
+              throw new Error(`D1 查询失败：${detail}`);
+            }
+          
+            const first = Array.isArray(payload.result) ? payload.result[0] : undefined;
+            if (!first) throw new Error('D1 查询没有返回结果集');
+            if (first.success === false) {
+              throw new Error(`D1 查询失败：${first.error ?? '未知错误'}`);
+            }
+          
+            return Array.isArray(first.results) ? first.results : [];
+          }
+          
+          async function listChunkKeys(config) {
+            const rows = await d1Query(
+              config,
+              `SELECT cache_key FROM emos_catalog WHERE cache_key LIKE '${CACHE_KEY_PREFIX}%' ORDER BY cache_key`,
+            );
+          
+            return rows
+              .map((row) => (typeof row === 'string' ? row : row?.cache_key))
+              .filter((key) => typeof key === 'string' && key.length > 0);
+          }
+          
+          async function fetchChunkData(config, cacheKey) {
+            const rows = await d1Query(
+              config,
+              'SELECT data FROM emos_catalog WHERE cache_key = ?',
+              [cacheKey],
+            );
+          
+            return rows.length > 0 ? rows[0]?.data : null;
+          }
+          
+          // ---------------------------------------------------------------------------
+          // 解析与筛选
+          // ---------------------------------------------------------------------------
+          
+          function parseChunkData(raw) {
+            if (raw === null || raw === undefined) return [];
+          
+            let value = raw;
+            if (typeof value === 'string') {
+              const text = value.trim();
+              if (!text) return [];
+              try {
+                value = JSON.parse(text);
+              } catch {
+                console.warn('  ! 跳过无法解析为 JSON 的分块');
+                return [];
+              }
+            }
+          
+            if (Array.isArray(value)) return value;
+          
+            if (value && typeof value === 'object') {
+              for (const field of ['Items', 'items', 'results', 'data', 'Movies', 'movies']) {
+                if (Array.isArray(value[field])) return value[field];
+              }
+            }
+          
+            return [];
+          }
+          
+          function extractTmdbId(providerIds) {
+            if (!providerIds || typeof providerIds !== 'object') return null;
+          
+            const raw = providerIds.Tmdb ?? providerIds.tmdb ?? providerIds.TMDB;
+            if (raw === null || raw === undefined) return null;
+          
+            const text = String(raw).trim();
+            if (!/^\d+$/.test(text)) return null;
+          
+            const id = Number(text);
+            if (!Number.isSafeInteger(id) || id === 0) return null;
+          
+            return id;
+          }
+          
+          function extractYear(item) {
+            const raw = item?.ProductionYear;
+            if (raw === null || raw === undefined) return Number.NaN;
+            const year = Number.parseInt(String(raw).trim(), 10);
+            return Number.isFinite(year) && year > 0 ? year : Number.NaN;
+          }
+          
+          async function collectCatalog(config) {
+            const keys = await listChunkKeys(config);
+            if (keys.length === 0) {
+              throw new Error(`未在 emos_catalog 中找到前缀为 ${CACHE_KEY_PREFIX} 的分块`);
+            }
+          
+            const movies = new Map();
+            const series = new Map();
+            let scannedEntries = 0;
+            let movieEntries = 0;
+            let seriesEntries = 0;
+          
+            for (let index = 0; index < keys.length; index += 1) {
+              const cacheKey = keys[index];
+              const raw = await fetchChunkData(config, cacheKey);
+              const items = parseChunkData(raw);
+              scannedEntries += items.length;
+          
+              for (const item of items) {
+                let target;
+                if (item?.Type === 'Movie') {
+                  target = movies;
+                  movieEntries += 1;
+                } else if (item?.Type === 'Series') {
+                  target = series;
+                  seriesEntries += 1;
+                } else {
+                  continue;
+                }
+          
+                const tmdbId = extractTmdbId(item.ProviderIds);
+                if (tmdbId === null) continue;
+          
+                const imdbId = String(item.ProviderIds?.Imdb ?? item.ProviderIds?.imdb ?? item.ProviderIds?.IMDB ?? '').trim();
+                const title = typeof item.Name === 'string' ? item.Name.trim() : '';
+                const year = extractYear(item);
+                const existing = target.get(tmdbId);
+          
+                if (existing) {
+                  if (!existing.imdb_id && /^tt\d+$/.test(imdbId)) existing.imdb_id = imdbId;
+                  if (!existing.title && title) existing.title = title;
+                  if (Number.isNaN(existing.year) && !Number.isNaN(year)) existing.year = year;
+                  continue;
+                }
+          
+                target.set(tmdbId, { tmdb_id: tmdbId, title, year, imdb_id: /^tt\d+$/.test(imdbId) ? imdbId : '' });
+              }
+          
+              if ((index + 1) % 20 === 0 || index === keys.length - 1) {
+                console.log(
+                  `  · 已读取 ${index + 1}/${keys.length} 个分块，电影 ${movies.size} 部，剧集 ${series.size} 部`,
+                );
+              }
+            }
+          
+            console.log(`  · 共扫描条目 ${scannedEntries} 条；Movie 条目 ${movieEntries}，Series 条目 ${seriesEntries}`);
+            console.log(`  · 去重后本地库：电影 ${movies.size} 部，剧集 ${series.size} 部`);
+            return { movies, series, chunks: keys.length };
+          }
+          
+          // ---------------------------------------------------------------------------
+          // TMDB
+          // ---------------------------------------------------------------------------
+          
+          function tmdbRequest(key, pathname, searchParams = {}) {
+            const url = new URL(`${TMDB_BASE}${pathname}`);
+            for (const [name, value] of Object.entries(searchParams)) {
+              url.searchParams.set(name, String(value));
+            }
+          
+            const headers = { accept: 'application/json' };
+            const looksLikeJwt = key.startsWith('eyJ') && key.length > 100;
+            if (looksLikeJwt) {
+              headers.authorization = `Bearer ${key}`;
+            } else {
+              url.searchParams.set('api_key', key);
+            }
+          
+            return { url: url.toString(), headers };
+          }
+          
+          /** 通用 TMDB 分页拉取 */
+          async function fetchTmdbList(apiKey, pathname, params, maxPages, labelPrefix, mediaType = 'movie') {
+            const list = [];
+            const seen = new Set();
+            let totalPages = maxPages;
+          
+            for (let page = 1; page <= Math.min(maxPages, totalPages); page += 1) {
+              const { url, headers } = tmdbRequest(apiKey, pathname, {
+                language: 'zh-CN',
+                ...params,
+                page,
+              });
+          
+              const response = await fetchWithRetry(url, { headers }, { label: `${labelPrefix} 第 ${page} 页` });
+              const payload = await readJson(response, `${labelPrefix} 第 ${page} 页`);
+          
+              const results = Array.isArray(payload?.results) ? payload.results : [];
+              for (const item of results) {
+                const id = Number(item?.id);
+                if (!Number.isInteger(id) || id <= 0 || seen.has(id)) continue;
+                seen.add(id);
+                list.push({
+                  id,
+                  hasPoster: typeof item.poster_path === 'string' && item.poster_path.trim().length > 0,
+                  // TV 使用 first_air_date；统一映射到 release_date，供通用日期筛选与排序复用。
+                  release_date: typeof (mediaType === 'tv' ? item.first_air_date : item.release_date) === 'string'
+                    ? (mediaType === 'tv' ? item.first_air_date : item.release_date)
+                    : '',
+                  title: typeof (item.title ?? item.name) === 'string' ? (item.title ?? item.name) : '',
+                  original_title: typeof (item.original_title ?? item.original_name) === 'string'
+                    ? (item.original_title ?? item.original_name)
+                    : '',
+                  original_language: typeof item.original_language === 'string' ? item.original_language : '',
+                  origin_country: Array.isArray(item.origin_country) ? item.origin_country : [],
+                  vote_average: Number.isFinite(Number(item.vote_average)) ? Number(item.vote_average) : 0,
+                  vote_count: Number.isFinite(Number(item.vote_count)) ? Number(item.vote_count) : 0,
+                  popularity: Number.isFinite(Number(item.popularity)) ? Number(item.popularity) : 0,
+                });
+              }
+          
+              if (Number.isInteger(payload?.total_pages) && payload.total_pages > 0) {
+                totalPages = payload.total_pages;
+              }
+          
+              if (results.length === 0) break;
+              if (page < Math.min(maxPages, totalPages)) await sleep(60);
+            }
+          
+            return list;
+          }
+          
+          function isChineseLanguage(language) {
+            return ['zh', 'cn', 'yue'].includes(String(language || '').toLowerCase());
+          }
+          
+          function hasAnyOriginCountry(item, countries) {
+            const originCountries = Array.isArray(item.origin_country) ? item.origin_country : [];
+            return originCountries.some((country) => countries.includes(country));
+          }
+          
+          function isChineseReadableTitle(value) {
+            return typeof value === 'string' &&
+              /\p{Script=Han}/u.test(value) &&
+              !/[\u3040-\u30ff\uac00-\ud7af]/u.test(value);
+          }
+          
+          function isEnglishReadableTitle(value) {
+            return typeof value === 'string' &&
+              /\p{Script=Latin}/u.test(value) &&
+              !/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Arabic}\p{Script=Cyrillic}]/u.test(value);
+          }
+          
+          /** 中文译名优先；没有中文译名时回退到英文片名，过滤难以辨认的原文文本。 */
+          function resolveDisplayTitle(item, local) {
+            const tmdbTitle = String(item.title || '').trim();
+            const originalTitle = String(item.original_title || '').trim();
+            const localTitle = String(local.title || '').trim();
+          
+            const chineseCandidates = [];
+            if (isChineseLanguage(item.original_language)) {
+              chineseCandidates.push(tmdbTitle, originalTitle, localTitle);
+            } else {
+              if (tmdbTitle && tmdbTitle !== originalTitle) chineseCandidates.push(tmdbTitle);
+              if (localTitle && localTitle !== originalTitle) chineseCandidates.push(localTitle);
+            }
+          
+            const chineseTitle = chineseCandidates.find(isChineseReadableTitle);
+            if (chineseTitle) return chineseTitle;
+          
+            const englishCandidates = [];
+            if (String(item.original_language || '').toLowerCase() === 'en') {
+              englishCandidates.push(originalTitle, tmdbTitle);
+            }
+            englishCandidates.push(localTitle);
+            return englishCandidates.find(isEnglishReadableTitle) || '';
+          }
+          
+          /** 与本地 D1 电影库取交集，并携带上映、评分、热度字段供后续排序。 */
+          function intersectWithLocal(tmdbList, localMovies) {
+            const matched = [];
+            for (const item of tmdbList) {
+              const local = localMovies.get(item.id);
+              if (!local) continue;
+          
+              const title = resolveDisplayTitle(item, local);
+              if (!title) continue;
+          
+              matched.push({
+                tmdb_id: local.tmdb_id,
+                hasPoster: item.hasPoster,
+                title,
+                year: local.year,
+                release_date: item.release_date,
+                original_language: item.original_language,
+                vote_average: item.vote_average,
+                vote_count: item.vote_count,
+                popularity: item.popularity,
+              });
+            }
+            return matched;
+          }
+          
+          function sortRecentEntries(entries) {
+            // 近期电影优先按热度，避免小众新片仅凭上映日期挤到前面。
+            return [...entries].sort((a, b) =>
+              b.popularity - a.popularity ||
+              b.vote_count - a.vote_count ||
+              b.release_date.localeCompare(a.release_date)
+            );
+          }
+          
+          function sortQualityEntries(entries) {
+            return [...entries].sort((a, b) =>
+              b.vote_average - a.vote_average ||
+              b.vote_count - a.vote_count ||
+              b.popularity - a.popularity
+            );
+          }
+          
+          function filterTheatricalReleased(list, minDate, maxDate) {
+            return list.filter((movie) =>
+              /^\d{4}-\d{2}-\d{2}$/.test(movie.release_date) &&
+              movie.release_date >= minDate &&
+              movie.release_date <= maxDate
+            );
+          }
+          // ---------------------------------------------------------------------------
+          // 片单组装（已预留 tmdbType 参数，后续支持 'tv' 剧集）
+          // ---------------------------------------------------------------------------
+          
+          function sortValue(index, total, min = SORT_MIN, max = SORT_MAX) {
+            if (total <= 1) return min;
+            const raw = min + (index * (max - min)) / (total - 1);
+            return Math.min(max, Math.max(min, Math.round(raw)));
+          }
+          
+          function buildPlaylist(name, entries, updatedAt, tmdbType = 'movie') {
+            return {
+              name,
+              updated_at: updatedAt,
+              videos: entries.map((entry, index) => ({
+                tmdb_id: entry.tmdb_id,
+                tmdb_type: tmdbType,
+                title: entry.title,
+                sort: sortValue(index, entries.length),
+              })),
+            };
+          }
+          
+          async function writePlaylist(fileName, playlist) {
+            const filePath = path.join(OUTPUT_DIR, fileName);
+            await writeFile(filePath, `${JSON.stringify(playlist, null, 2)}\n`, 'utf8');
+            console.log(`  ✓ ${fileName}（${playlist.videos.length} 条）→ ${filePath}`);
+            return filePath;
+          }
+          
+          // ---------------------------------------------------------------------------
+          // 主流程
+          // ---------------------------------------------------------------------------
+          
+          function readConfig() {
+            const config = {
+              accountId: process.env.CF_ACCOUNT_ID?.trim(),
+              databaseId: process.env.CF_D1_DATABASE_ID?.trim(),
+              apiToken: process.env.CF_API_TOKEN?.trim(),
+              tmdbApiKey: process.env.TMDB_API_KEY?.trim(),
+            };
+          
+            const missing = [
+              ['CF_ACCOUNT_ID', config.accountId],
+              ['CF_D1_DATABASE_ID', config.databaseId],
+              ['CF_API_TOKEN', config.apiToken],
+              ['TMDB_API_KEY', config.tmdbApiKey],
+            ]
+              .filter(([, value]) => !value)
+              .map(([name]) => name);
+          
+            if (missing.length > 0) {
+              throw new Error(`缺少环境变量：${missing.join('、')}`);
+            }
+          
+            return config;
+          }
+          
+          async function main() {
+            const startedAt = Date.now();
+            const config = readConfig();
+          
+            console.log('== 1/5 读取 D1 电影与剧集库 ==');
+            const { movies, series, chunks } = await collectCatalog(config);
+          
+            const today = new Intl.DateTimeFormat('sv-SE', {
+              timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
+            }).format(new Date());
+          
+            // ------------------------------ 电影 ------------------------------
+            console.log('== 2/5 生成华语电影与外语电影 ==');
+            const earliest = `${RECENT_MIN_YEAR}-01-01`;
+            const theatricalParams = { with_release_type: '2|3' };
+            const recentParams = {
+              ...theatricalParams,
+              'primary_release_date.gte': earliest,
+              'primary_release_date.lte': today,
+              sort_by: 'popularity.desc',
+            };
+          
+            // 分年抓取，避免最新热门榜独占候选池；单独查询普通话、粤语。
+            const zhRecentRaw = [];
+            const globalRecentRaw = [];
+            for (let year = Number(today.slice(0, 4)); year >= RECENT_MIN_YEAR; year--) {
+              const params = {
+                ...recentParams,
+                'primary_release_date.gte': year + '-01-01',
+                'primary_release_date.lte': year === Number(today.slice(0, 4)) ? today : year + '-12-31',
+              };
+              const [zh, yue, global] = await Promise.all([
+                fetchTmdbList(config.tmdbApiKey, '/discover/movie', {...params, with_original_language: 'zh', 'vote_count.gte': 3}, 55, '华语新片 ' + year),
+                fetchTmdbList(config.tmdbApiKey, '/discover/movie', {...params, with_original_language: 'cn', 'vote_count.gte': 3}, 20, '粤语新片 ' + year),
+                fetchTmdbList(config.tmdbApiKey, '/discover/movie', {...params, 'vote_count.gte': 10}, 100, '全球新片 ' + year),
+              ]);
+              zhRecentRaw.push(...zh, ...yue);
+              globalRecentRaw.push(...global);
+            }
+          
+            const isReleasedRecent = (movie) =>
+              /^\d{4}-\d{2}-\d{2}$/.test(movie.release_date) &&
+              movie.release_date >= earliest && movie.release_date <= today;
+          
+            const isChineseMovie = (movie) =>
+              isChineseLanguage(movie.original_language) ||
+              hasAnyOriginCountry(movie, ['CN', 'HK', 'TW']);
+            const zhRecentLanguageCandidates = zhRecentRaw
+              .filter(isReleasedRecent).filter(isChineseMovie);
+            const zhRecentGlobalCandidates = globalRecentRaw
+              .filter(isReleasedRecent).filter(isChineseMovie);
+            const zhRecentCandidates = interleaveUnique(
+              zhRecentLanguageCandidates,
+              zhRecentGlobalCandidates,
+              1, 1, Number.MAX_SAFE_INTEGER,
+            );
+            console.log(
+              `  · 华语电影 TMDB 近期候选：语言筛选 ${zhRecentLanguageCandidates.length}，全球榜命中 ${zhRecentGlobalCandidates.length}，合并去重 ${zhRecentCandidates.length}`,
+            );
+            // This title has a TMDB poster but shows a blank card in the player's catalog.
+            const excludedForeignMovieIds = new Set([1741419]); // WWE Survivor Series: WarGames 2026
+            const hasUsableForeignMoviePoster = (movie) =>
+              !isChineseMovie(movie) && movie.hasPoster && !excludedForeignMovieIds.has(movie.id);
+            const foreignRecentCandidates = globalRecentRaw.filter(isReleasedRecent)
+              .filter(hasUsableForeignMoviePoster);
+          
+            const [globalTopRaw, mandarinTop, cantoneseTop] = await Promise.all([
+              fetchTmdbList(config.tmdbApiKey, '/movie/top_rated', {}, TOP_GLOBAL_PAGES, 'TMDB 全球高分电影'),
+              ...['zh','cn'].map(language => fetchTmdbList(config.tmdbApiKey, '/discover/movie', {
+                with_original_language: language,
+                'primary_release_date.lte': today,
+                'vote_average.gte': 7,
+                'vote_count.gte': 20,
+                sort_by: 'popularity.desc',
+              }, TOP_ZH_PAGES, 'TMDB 华语口碑电影 ' + language)),
+            ]);
+            const zhTopRaw = [...mandarinTop, ...cantoneseTop];
+          
+            const isReleasedAnytime = (movie) =>
+              /^\d{4}-\d{2}-\d{2}$/.test(movie.release_date) &&
+              movie.release_date >= '1900-01-01' &&
+              movie.release_date <= today;
+          
+            const zhTopLanguageCandidates = zhTopRaw
+              .filter(isReleasedAnytime).filter(isChineseMovie);
+            const zhTopGlobalCandidates = globalTopRaw
+              .filter(isReleasedAnytime).filter(isChineseMovie);
+            const zhTopCandidates = interleaveUnique(
+              zhTopLanguageCandidates,
+              zhTopGlobalCandidates,
+              1, 1, Number.MAX_SAFE_INTEGER,
+            );
+            console.log(
+              `  · 华语电影 TMDB 高分候选：语言筛选 ${zhTopLanguageCandidates.length}，全球榜命中 ${zhTopGlobalCandidates.length}，合并去重 ${zhTopCandidates.length}`,
+            );
+            const foreignTopCandidates = globalTopRaw.filter(isReleasedAnytime)
+              .filter(hasUsableForeignMoviePoster);
+          
+            const chineseRecent = sortRecentEntries(intersectWithLocal(zhRecentCandidates, movies));
+            const foreignRecent = sortRecentEntries(intersectWithLocal(foreignRecentCandidates, movies));
+            const chineseTop = sortQualityEntries(intersectWithLocal(zhTopCandidates, movies));
+            const foreignTop = sortQualityEntries(intersectWithLocal(foreignTopCandidates, movies));
+          
+            const chineseMovies = interleaveUnique(
+              chineseRecent, chineseTop, 1, 1, MOVIE_CATEGORY_LIMIT,
+            );
+            const foreignMovies = interleaveUnique(
+              foreignRecent, foreignTop, 1, 1, MOVIE_CATEGORY_LIMIT,
+            );
+          
+            console.log(
+              `  · 华语电影：近期热门 ${chineseRecent.length} + 高分 ${chineseTop.length}，去重后 ${chineseMovies.length} 部`,
+            );
+            console.log(
+              `  · 外语电影：近期热门 ${foreignRecent.length} + 高分 ${foreignTop.length}，去重后 ${foreignMovies.length} 部`,
+            );
+          
+            // ------------------------------ 剧集 ------------------------------
+            console.log('== 3/5 生成国产、欧美、日韩剧集 ==');
+            const isReleasedTv = (show) =>
+              /^\d{4}-\d{2}-\d{2}$/.test(show.release_date) &&
+              show.release_date >= '1900-01-01' &&
+              show.release_date <= today;
+          
+            const tvPlaylists = [];
+            for (const category of TV_CATEGORIES) {
+              console.log(`  · 正在筛选 ${category.name}（${category.countries.join('/')}）`);
+              const countryFilter = category.countries.join('|');
+              const countryGroups = category.slug === 'japanese-korean-tv' ? category.countries : [countryFilter];
+          
+              const popularRaw = [];
+              const topRaw = [];
+              for (const country of countryGroups) {
+                const base = { with_origin_country: country, 'first_air_date.lte': today, without_genres: '10763,10764,10767' };
+                const [popular, top] = await Promise.all([
+                  fetchTmdbList(config.tmdbApiKey, '/discover/tv', {
+                    ...base, 'vote_count.gte': category.popularVoteCount, sort_by: 'popularity.desc',
+                  }, TV_POPULAR_PAGES, category.name + ' 热门 ' + country, 'tv'),
+                  fetchTmdbList(config.tmdbApiKey, '/discover/tv', {
+                    ...base, 'vote_average.gte': 7, 'vote_count.gte': category.topVoteCount, sort_by: 'vote_average.desc',
+                  }, TV_TOP_PAGES, category.name + ' 高分 ' + country, 'tv'),
+                ]);
+                popularRaw.push(...popular);
+                topRaw.push(...top);
+              }
+          
+              const popularCandidates = popularRaw.filter(isReleasedTv)
+                .filter((show) => hasAnyOriginCountry(show, category.countries));
+              const topCandidates = topRaw.filter(isReleasedTv)
+                .filter((show) => hasAnyOriginCountry(show, category.countries));
+          
+              const popularMatched = sortRecentEntries(intersectWithLocal(popularCandidates, series));
+              const topMatched = sortQualityEntries(intersectWithLocal(topCandidates, series));
+              const entries = interleaveUnique(popularMatched, topMatched, 1, 1, TV_LIMIT);
+          
+              console.log(
+                `  · ${category.name}：TMDB 热门 ${popularRaw.length} / 高分 ${topRaw.length}；日期及地区筛选后 ${popularCandidates.length} / ${topCandidates.length}；本地库匹配 ${popularMatched.length} / ${topMatched.length}；最终 ${entries.length} 部`,
+              );
+          
+              tvPlaylists.push({ ...category, entries });
+            }
+          
+            // ------------------------------ 写入 ------------------------------
+            console.log('== 4/5 复制固定封面并生成 JSON ==');
+            await mkdir(OUTPUT_DIR, { recursive: true });
+          
+            const outputs = [
+              {
+                file: 'recent.json',
+                slug: 'chinese-movies',
+                name: '华语电影',
+                mediaType: 'movie',
+                entries: chineseMovies,
+              },
+              {
+                file: 'foreign-movies.json',
+                slug: 'foreign-movies',
+                name: '外语电影',
+                mediaType: 'movie',
+                entries: foreignMovies,
+              },
+              ...tvPlaylists.map((category) => ({
+                file: category.slug + '.json',
+                slug: category.slug,
+                name: category.name,
+                mediaType: 'tv',
+                entries: category.entries,
+              })),
+            ];
+          
+            await runExpansionAudit(config, movies, series, outputs, today, isChineseMovie);
+          }
+          
+          import { gunzipSync } from 'node:zlib';
+          
+          async function runExpansionAudit(config, movies, series, outputs, today, isChineseMovie) {
+            const recognized = new Set();
+            for (const output of outputs) {
+              for (const entry of output.entries) recognized.add(output.mediaType + ':' + entry.tmdb_id);
+              const limit = output.mediaType === 'movie' ? 4000 : 2000;
+              console.log('AUDIT_POOL ' + JSON.stringify({
+                category: output.slug, capped: Math.min(limit, output.entries.length),
+                additional: output.entries.slice(limit).filter(entry => entry.hasPoster).length,
+              }));
+            }
+          
+            async function getSource(url) {
+              const response = await fetch(url, { signal: AbortSignal.timeout(25000) });
+              if (!response.ok) throw new Error('HTTP ' + response.status);
+              return response;
+            }
+          
+            const [imdbSource, mazeSource] = await Promise.allSettled([
+              (async () => {
+                const res = await getSource('https://datasets.imdbws.com/title.ratings.tsv.gz');
+                const ratings = new Map();
+                for (const line of gunzipSync(Buffer.from(await res.arrayBuffer())).toString().split('\n')) {
+                  const [id, rating, votes] = line.split('\t');
+                  if (Number(rating) >= 7 && Number(votes) >= 200) ratings.set(id, Number(votes));
+                }
+                return ratings;
+              })(),
+              (async () => {
+                const pageIds = Array.from({ length: 12 }, (_, i) => i);
+                const result = new Set();
+                let pages = 0;
+                for (let i = 0; i < pageIds.length; i += 3) {
+                  const batch = await Promise.allSettled(pageIds.slice(i, i + 3).map(async (page) =>
+                    (await getSource('https://api.tvmaze.com/shows?page=' + page)).json()));
+                  for (const page of batch) {
+                    if (page.status !== 'fulfilled' || !Array.isArray(page.value)) continue;
+                    pages++;
+                    for (const show of page.value) {
+                      if (show.externals?.imdb) result.add(show.externals.imdb);
+                    }
+                  }
+                }
+                if (!pages) throw new Error('No pages available');
+                return { ids: result, pages };
+              })(),
+            ]);
+            const imdb = imdbSource.status === 'fulfilled' ? imdbSource.value : null;
+            const maze = mazeSource.status === 'fulfilled' ? mazeSource.value : null;
+            console.log('AUDIT_SOURCES ' + JSON.stringify({
+              imdb: imdb ? imdb.size : String(imdbSource.reason?.message ?? 'unavailable'),
+              tvmaze: maze ? { pages: maze.pages, imdbIds: maze.ids.size } : String(mazeSource.reason?.message ?? 'unavailable'),
+            }));
+            if (!imdb && !maze) return;
+          
+            for (const [type, library] of [['movie', movies], ['tv', series]]) {
+              const candidates = [...library.values()].filter((local) => !recognized.has(type + ':' + local.tmdb_id));
+              const links = candidates.filter((local) => local.imdb_id).length;
+              const target = (local) =>
+                (imdb?.get(local.imdb_id) ?? 0) >= (type === 'movie' ? 1000 : 200) ||
+                (type === 'tv' && maze?.ids.has(local.imdb_id));
+              const linkedMatches = candidates.filter(target);
+              const missing = candidates.filter((local) => !local.imdb_id);
+              const hash = (local) => Math.imul(local.tmdb_id, 2654435761) >>> 0;
+              linkedMatches.sort((a, b) => hash(a) - hash(b));
+              missing.sort((a, b) => hash(a) - hash(b));
+              const sample = [...linkedMatches.slice(0, 120), ...missing.slice(0, 120)];
+              const counts = {};
+              let resolved = 0;
+              for (let i = 0; i < sample.length; i += 6) {
+                await Promise.all(sample.slice(i, i + 6).map(async local => {
+                  const { url, headers } = tmdbRequest(config.tmdbApiKey, '/' + type + '/' + local.tmdb_id, {
+                    language: 'zh-CN', append_to_response: 'external_ids',
+                  });
+                  let detail;
+                  try {
+                    const response = await fetch(url, { headers, signal: AbortSignal.timeout(12000) });
+                    if (!response.ok) return;
+                    detail = await response.json();
+                  } catch { return; }
+                  resolved++;
+                  const imdbId = detail.external_ids?.imdb_id ?? detail.imdb_id ?? local.imdb_id;
+                  const imdbMatch = (imdb?.get(imdbId) ?? 0) >= (type === 'movie' ? 1000 : 200);
+                  const mazeMatch = type === 'tv' && Boolean(maze?.ids.has(imdbId));
+                  if (!imdbMatch && !mazeMatch) return;
+                  const date = type === 'movie' ? detail.release_date : detail.first_air_date;
+                  if (!/^\d{4}-\d{2}-\d{2}$/.test(date ?? '') || date < '1900-01-01' || date > today) return;
+                  if (typeof detail.poster_path !== 'string' || !/^\/[A-Za-z0-9_.-]+$/.test(detail.poster_path)) return;
+                  if (!resolveDisplayTitle({ ...detail, title: detail.title ?? detail.name, original_title: detail.original_title ?? detail.original_name }, local)) return;
+                  let categories;
+                  if (type === 'movie') {
+                    const chinese = isChineseMovie(detail);
+                    if (!chinese && (!detail.poster_path || local.tmdb_id === 1741419)) return;
+                    categories = [chinese ? 'chinese-movies' : 'foreign-movies'];
+                  } else {
+                    if (detail.genres?.some((genre) => [10763, 10764, 10767].includes(genre.id))) return;
+                    categories = TV_CATEGORIES.filter((category) => hasAnyOriginCountry(detail, category.countries)).map((category) => category.slug);
+                  }
+                  if (!categories.length) return;
+                  try {
+                    const image = await fetch('https://image.tmdb.org/t/p/w185' + detail.poster_path, {
+                      method: 'HEAD', signal: AbortSignal.timeout(10000),
+                    });
+                    if (!image.ok || !image.headers.get('content-type')?.startsWith('image/')) return;
+                  } catch { return; }
+                  for (const category of categories) {
+                    const count = counts[category] ??= { unique: 0, imdb: 0, tvmaze: 0 };
+                    count.unique++;
+                    if (imdbMatch) count.imdb++;
+                    if (mazeMatch) count.tvmaze++;
+                  }
+                }));
+              }
+              console.log('AUDIT_EXTERNAL ' + JSON.stringify({
+                type, library: library.size, outsideExistingPools: candidates.length,
+                withLocalImdbId: links, linkedSourceMatchesBeforeValidation: linkedMatches.length,
+                checked: sample.length, resolved, counts,
+              }));
+            }
+          }
+          
+          main().catch((error) => {
+            console.error('');
+            console.error(`生成失败：${error?.message ?? error}`);
+            if (error?.cause?.message && error.cause.message !== error.message) {
+              console.error(`原因：${error.cause.message}`);
+            }
+            process.exitCode = 1;
+          });
+          AUDIT_SCRIPT
