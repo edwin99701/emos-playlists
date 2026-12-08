@@ -161,6 +161,7 @@ jobs:
           function interleaveUnique(listA, listB, ratioA, ratioB, limit) {
             const result = [];
             const seen = new Set();
+            const verifiedIds = {movie:[],tv:[]};
             let i = 0;
             let j = 0;
           
@@ -707,12 +708,16 @@ jobs:
                 if (status==='verified') {
                   const key=result.candidate.type+':'+result.id;
                   if(seen.has(key)) status='duplicate';
-                  else seen.add(key);
+                  else {
+                    seen.add(key);
+                    verifiedIds[result.candidate.type].push(result.id);
+                  }
                 }
                 summary[status]=(summary[status]??0)+1;
               }
             }
             console.log('DOUBAN_AUDIT ' + JSON.stringify({baseline:[cnMovies.length,cnTv.length],groups}));
+            console.log('DOUBAN_APPROVED_IDS ' + JSON.stringify(verifiedIds));
           }
           
           audit().catch(error => {
