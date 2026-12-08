@@ -830,6 +830,11 @@ async function main() {
       throw new Error('发现未来或未知日期作品：' + output.name);
     }
   }
+  const updatedAt = new Intl.DateTimeFormat('sv-SE', {
+    timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+  }).format(new Date());
+
   // Publish the fixed WebP covers and keep the older JPG addresses available.
   const coverOutputDir = path.join(OUTPUT_DIR, 'covers');
   await mkdir(coverOutputDir, { recursive: true });
@@ -844,7 +849,7 @@ async function main() {
     const coverUrl = `${COVER_BASE_URL}/${output.slug}.webp`;
     await writePlaylist(
       output.file,
-      buildPlaylist(output.name, output.entries, today + ' 00:00:00', output.mediaType, coverUrl),
+      buildPlaylist(output.name, output.entries, updatedAt, output.mediaType, coverUrl),
     );
   }
 
