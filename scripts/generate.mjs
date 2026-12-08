@@ -29,6 +29,7 @@ const CACHE_KEY_PREFIX = 'emos_cat_v1';
 const MIXED_NAME = '电影精选';
 const RECENT_MIN_YEAR = 2022;
 const MOVIE_CATEGORY_LIMIT = 4000;
+const FOREIGN_MOVIE_LIMIT = 11657;
 const RECENT_GLOBAL_PAGES = 150;
 const RECENT_ZH_PAGES = 60;
 const TOP_GLOBAL_PAGES = 250;
@@ -63,6 +64,7 @@ const TV_CATEGORIES = [
   {
     slug: 'western-tv',
     name: '欧美剧集',
+    expandedLimit: 3021,
     countries: [
       'US', 'GB', 'CA', 'AU', 'NZ', 'IE', 'FR', 'DE', 'ES', 'IT',
       'NL', 'BE', 'CH', 'AT', 'SE', 'NO', 'DK', 'FI', 'PT', 'PL',
@@ -75,6 +77,7 @@ const TV_CATEGORIES = [
   {
     slug: 'japanese-korean-tv',
     name: '日韩剧集',
+    expandedLimit: 3707,
     countries: ['JP', 'KR'],
     popularVoteCount: 10,
     topVoteCount: 30,
@@ -475,6 +478,7 @@ function intersectWithLocal(tmdbList, localMovies) {
 
     matched.push({
       tmdb_id: local.tmdb_id,
+      hasPoster: item.hasPoster,
       title,
       year: local.year,
       release_date: item.release_date,
@@ -716,7 +720,7 @@ async function main() {
     isEligible: (movie) => isReleasedAnytime(movie) && isChineseMovie(movie),
   });
   const foreignMovies = interleaveUnique(
-    foreignRecent, foreignTop, 1, 1, MOVIE_CATEGORY_LIMIT,
+    foreignRecent, foreignTop, 1, 1, FOREIGN_MOVIE_LIMIT,
   );
 
   console.log(
@@ -762,7 +766,15 @@ async function main() {
 
     const popularMatched = sortRecentEntries(intersectWithLocal(popularCandidates, series));
     const topMatched = sortQualityEntries(intersectWithLocal(topCandidates, series));
-    let entries = interleaveUnique(popularMatched, topMatched, 1, 1, TV_LIMIT);
+    const candidateLimit = category.expandedLimit ? Number.MAX_SAFE_INTEGER : TV_LIMIT;
+    let entries = interleaveUnique(popularMatched, topMatched, 1, 1, candidateLimit);
+    if (category.expandedLimit) {
+      // Keep the original selections and require a TMDB poster for additional entries.
+      const additions = entries.slice(TV_LIMIT)
+        .filter((show) => show.hasPoster)
+        .slice(0, category.expandedLimit - TV_LIMIT);
+      entries = [...entries.slice(0, TV_LIMIT), ...additions];
+    }
     if (category.slug === 'chinese-tv') {
       entries = await appendCuratedTitles(config, {
         ids: CURATED_CHINESE_TV_IDS,
